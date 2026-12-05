@@ -20,11 +20,6 @@ updates:
     open-pull-requests-limit: 10
     cooldown:
       default-days: 3
-    # Tomcat 11 targets Jakarta EE 11 (Servlet 6.1) and requires Spring Boot 4.x.
-    ignore:
-      - dependency-name: "org.apache.tomcat.embed:*"
-        update-types:
-          - "version-update:semver-major"
     groups:
       maven-dependencies:
         patterns:
