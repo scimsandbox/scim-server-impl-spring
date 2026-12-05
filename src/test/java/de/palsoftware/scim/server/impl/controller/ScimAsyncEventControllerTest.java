@@ -306,6 +306,8 @@ class ScimAsyncEventControllerTest {
 
     @Test
     void testGetEvent_CompletedWithMalformedJsonPayload_ReturnsRawPayload() {
+        // Pre-existing fallback behavior: COMPLETED returns the stored raw payload on JacksonException
+        // (whereas FAILED requires a valid error SET with "events" and otherwise falls back to HTTP 500).
         ScimAsyncEvent event = new ScimAsyncEvent();
         event.setTxnId(txnId);
         event.setWorkspace(mockWorkspace);

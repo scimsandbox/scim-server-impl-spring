@@ -255,10 +255,6 @@ public class ScimAsyncEventService {
                     baseUrl, txnId, canonicalOp, resourceType, effectiveResourceId, cleanResource, effectiveModifiedAttrs);
         } catch (JacksonException e) {
             throw new IllegalStateException("Failed to build async SET payload", e);
-        } catch (RuntimeException re) {
-            throw re;
-        } catch (Exception e) {
-            throw new IllegalStateException("Failed to build async SET payload", e);
         }
 
         int updated = updateEventCompleted(txnId, effectiveResourceId, setPayload);
@@ -304,7 +300,7 @@ public class ScimAsyncEventService {
                                   String operation,
                                   String resourceType,
                                   UUID resourceId,
-                                  Map<String, Object> resource) throws Exception {
+                                  Map<String, Object> resource) {
         return buildSetPayload(baseUrl, txnId, operation, resourceType, resourceId, resource, null);
     }
 
@@ -318,7 +314,7 @@ public class ScimAsyncEventService {
                                   String resourceType,
                                   UUID resourceId,
                                   Map<String, Object> resource,
-                                  List<String> modifiedAttributes) throws Exception {
+                                  List<String> modifiedAttributes) {
 
         String canonicalOp = canonicalizeOperation(operation);
         Map<String, Object> sanitizedResource = sanitizeEventData(resource);

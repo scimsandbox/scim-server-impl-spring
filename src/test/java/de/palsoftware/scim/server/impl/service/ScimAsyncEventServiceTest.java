@@ -619,12 +619,9 @@ class ScimAsyncEventServiceTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
     void testSubmitAsync_JacksonExceptionBuildingSetPayload_WrapsInIllegalStateAndMarksFailed() {
-        ObjectMapper failingMapper = Mockito.mock(ObjectMapper.class);
-        JacksonException jacksonFailure = Mockito.mock(JacksonException.class);
-        when(failingMapper.writeValueAsString(any()))
-                .thenThrow(jacksonFailure)
-                .thenAnswer(inv -> objectMapper.writeValueAsString(inv.getArgument(0)));
+        ObjectMapper realMapper = JsonMapper.builder().build();
 
         java.util.concurrent.atomic.AtomicReference<Throwable> thrownInTx = new java.util.concurrent.atomic.AtomicReference<>();
         org.springframework.transaction.support.TransactionOperations capturingTxOps =
@@ -653,7 +650,7 @@ class ScimAsyncEventServiceTest {
         ScimAsyncEventService failingService = new ScimAsyncEventService(
                 asyncEventRepository,
                 workspaceRepository,
-                failingMapper,
+                realMapper,
                 new SyncTaskExecutor(),
                 capturingTxOps
         );
@@ -663,20 +660,34 @@ class ScimAsyncEventServiceTest {
         savedEvent.setCreatedAt(Instant.now());
         stubSavedEventTransitions(savedEvent);
 
+        // Self-referential map causes real Jackson 3 serialization failure in buildSetPayload,
+        // while the fallback error SET payload (which omits the resource) serializes cleanly.
+        Map<String, Object> cyclic = new java.util.LinkedHashMap<>();
+        cyclic.put("self", cyclic);
+        Map<String, Object> unserializableResource = new java.util.LinkedHashMap<>();
+        unserializableResource.put("id", UUID.randomUUID().toString());
+        unserializableResource.put("userName", "jackson.fail");
+        unserializableResource.put("cycle", cyclic);
+
         UUID txnId = failingService.submitAsync(
                 workspaceId,
                 "POST",
                 "User",
                 null,
                 "http://localhost:8080/ws/" + workspaceId + "/scim/v2",
-                () -> Map.of("id", UUID.randomUUID().toString(), "userName", "jackson.fail")
+                () -> unserializableResource
         );
 
         assertNotNull(txnId);
         assertInstanceOf(IllegalStateException.class, thrownInTx.get());
         assertEquals("Failed to build async SET payload", thrownInTx.get().getMessage());
-        assertSame(jacksonFailure, thrownInTx.get().getCause());
+        assertInstanceOf(JacksonException.class, thrownInTx.get().getCause());
         assertEquals("FAILED", savedEvent.getStatus());
+        assertNotNull(savedEvent.getSetPayload());
+        Map<String, Object> errorSet = realMapper.readValue(savedEvent.getSetPayload(), new TypeReference<>() {});
+        Map<String, Object> events = (Map<String, Object>) errorSet.get("events");
+        Map<String, Object> asyncResp = (Map<String, Object>) events.get(ScimAsyncEventService.ASYNC_RESP_EVENT_URI);
+        assertEquals("500", asyncResp.get("status"));
         verify(asyncEventRepository).transitionPendingToFailed(eq(savedEvent.getTxnId()), any(Instant.class), any(String.class));
     }
 }

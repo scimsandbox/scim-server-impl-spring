@@ -107,6 +107,8 @@ public class ScimAsyncEventController extends ScimBaseController {
         try {
             return objectMapper.readValue(rawPayload, MAP_TYPE_REF);
         } catch (JacksonException _) {
+            // Pre-existing fallback behavior: return the stored raw payload as-is when COMPLETED
+            // (unlike FAILED, which requires a valid error SET containing "events" or falls back to 500).
             return rawPayload;
         }
     }
