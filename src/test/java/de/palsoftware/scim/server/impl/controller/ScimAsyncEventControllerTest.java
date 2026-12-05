@@ -305,6 +305,38 @@ class ScimAsyncEventControllerTest {
     }
 
     @Test
+    void testGetEvent_CompletedWithMalformedJsonPayload_ReturnsRawPayload() {
+        ScimAsyncEvent event = new ScimAsyncEvent();
+        event.setTxnId(txnId);
+        event.setWorkspace(mockWorkspace);
+        event.setStatus("COMPLETED");
+        event.setSetPayload("{not-valid-json");
+
+        when(repository.findByTxnIdAndWorkspaceId(eq(txnId), eq(workspaceId))).thenReturn(Optional.of(event));
+
+        ResponseEntity<?> response = controller.getEvent(workspaceId.toString(), txnId.toString(), null, request);
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertEquals(MediaType.APPLICATION_JSON, response.getHeaders().getContentType());
+        assertEquals("{not-valid-json", response.getBody());
+    }
+
+    @Test
+    void testGetEvent_FailedWithMalformedJsonPayload_FallbackThrows500() {
+        ScimAsyncEvent event = new ScimAsyncEvent();
+        event.setTxnId(txnId);
+        event.setWorkspace(mockWorkspace);
+        event.setStatus("FAILED");
+        event.setSetPayload("{not-valid-json");
+
+        when(repository.findByTxnIdAndWorkspaceId(eq(txnId), eq(workspaceId))).thenReturn(Optional.of(event));
+
+        ScimException ex = assertThrows(ScimException.class, () ->
+                controller.getEvent(workspaceId.toString(), txnId.toString(), null, request));
+        assertEquals(500, ex.getHttpStatus());
+        assertEquals("Internal server error", ex.getMessage());
+    }
+
+    @Test
     void testGetEvent_InvalidTxnId() {
         ScimException ex = assertThrows(ScimException.class, () ->
                 controller.getEvent(workspaceId.toString(), "not-a-uuid", null, request));

@@ -1,5 +1,6 @@
 package de.palsoftware.scim.server.impl.service;
 
+import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -615,5 +616,67 @@ class ScimAsyncEventServiceTest {
                 .getAnnotation(jakarta.persistence.Column.class);
         assertNotNull(col);
         assertFalse(col.updatable(), "created_at must remain updatable = false");
+    }
+
+    @Test
+    void testSubmitAsync_JacksonExceptionBuildingSetPayload_WrapsInIllegalStateAndMarksFailed() {
+        ObjectMapper failingMapper = Mockito.mock(ObjectMapper.class);
+        JacksonException jacksonFailure = Mockito.mock(JacksonException.class);
+        when(failingMapper.writeValueAsString(any()))
+                .thenThrow(jacksonFailure)
+                .thenAnswer(inv -> objectMapper.writeValueAsString(inv.getArgument(0)));
+
+        java.util.concurrent.atomic.AtomicReference<Throwable> thrownInTx = new java.util.concurrent.atomic.AtomicReference<>();
+        org.springframework.transaction.support.TransactionOperations capturingTxOps =
+                new org.springframework.transaction.support.TransactionOperations() {
+                    @Override
+                    public <T> T execute(org.springframework.transaction.support.TransactionCallback<T> action) {
+                        try {
+                            return action.doInTransaction(new org.springframework.transaction.support.SimpleTransactionStatus());
+                        } catch (Throwable t) {
+                            thrownInTx.set(t);
+                            throw t;
+                        }
+                    }
+
+                    @Override
+                    public void executeWithoutResult(java.util.function.Consumer<org.springframework.transaction.TransactionStatus> action) {
+                        try {
+                            action.accept(new org.springframework.transaction.support.SimpleTransactionStatus());
+                        } catch (Throwable t) {
+                            thrownInTx.set(t);
+                            throw t;
+                        }
+                    }
+                };
+
+        ScimAsyncEventService failingService = new ScimAsyncEventService(
+                asyncEventRepository,
+                workspaceRepository,
+                failingMapper,
+                new SyncTaskExecutor(),
+                capturingTxOps
+        );
+
+        ScimAsyncEvent savedEvent = new ScimAsyncEvent();
+        savedEvent.setWorkspace(mockWorkspace);
+        savedEvent.setCreatedAt(Instant.now());
+        stubSavedEventTransitions(savedEvent);
+
+        UUID txnId = failingService.submitAsync(
+                workspaceId,
+                "POST",
+                "User",
+                null,
+                "http://localhost:8080/ws/" + workspaceId + "/scim/v2",
+                () -> Map.of("id", UUID.randomUUID().toString(), "userName", "jackson.fail")
+        );
+
+        assertNotNull(txnId);
+        assertInstanceOf(IllegalStateException.class, thrownInTx.get());
+        assertEquals("Failed to build async SET payload", thrownInTx.get().getMessage());
+        assertSame(jacksonFailure, thrownInTx.get().getCause());
+        assertEquals("FAILED", savedEvent.getStatus());
+        verify(asyncEventRepository).transitionPendingToFailed(eq(savedEvent.getTxnId()), any(Instant.class), any(String.class));
     }
 }
