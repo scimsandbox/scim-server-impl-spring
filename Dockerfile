@@ -7,7 +7,7 @@ RUN mvn -DskipTests dependency:go-offline -B
 COPY src src
 RUN mvn -DskipTests package -B
 
-FROM dhi.io/eclipse-temurin:25-debian13
+FROM dhi.io/eclipse-temurin:27-debian13
 WORKDIR /app
 COPY --from=build /workspace/target/*.jar app.jar
 USER nonroot
