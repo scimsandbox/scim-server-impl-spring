@@ -1,4 +1,14 @@
 version: 2
+
+registries:
+  # Docker Hardened Images (dhi.io) requires Docker Hub token authentication
+  # on its OCI /v2/<repo>/tags/list endpoint (uses org Dependabot secret DOCKERHUB_TOKEN).
+  dhi:
+    type: docker-registry
+    url: https://dhi.io
+    username: edipal
+    password: ${{ secrets.DOCKERHUB_TOKEN }}
+
 updates:
   - package-ecosystem: "maven"
     directory: "/"
@@ -10,6 +20,11 @@ updates:
     open-pull-requests-limit: 10
     cooldown:
       default-days: 3
+    # Tomcat 11 targets Jakarta EE 11 (Servlet 6.1) and requires Spring Boot 4.x.
+    ignore:
+      - dependency-name: "org.apache.tomcat.embed:*"
+        update-types:
+          - "version-update:semver-major"
     groups:
       maven-dependencies:
         patterns:
@@ -20,6 +35,8 @@ updates:
 
   - package-ecosystem: "docker"
     directory: "/"
+    registries:
+      - dhi
     schedule:
       interval: "weekly"
       day: "monday"
