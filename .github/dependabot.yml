@@ -1,4 +1,14 @@
 version: 2
+
+registries:
+  # Docker Hardened Images (dhi.io) requires Docker Hub token authentication
+  # on its OCI /v2/<repo>/tags/list endpoint (uses org Dependabot secret DOCKERHUB_TOKEN).
+  dhi:
+    type: docker-registry
+    url: https://dhi.io
+    username: edipal
+    password: ${{ secrets.DOCKERHUB_TOKEN }}
+
 updates:
   - package-ecosystem: "maven"
     directory: "/"
@@ -20,6 +30,8 @@ updates:
 
   - package-ecosystem: "docker"
     directory: "/"
+    registries:
+      - dhi
     schedule:
       interval: "weekly"
       day: "monday"
