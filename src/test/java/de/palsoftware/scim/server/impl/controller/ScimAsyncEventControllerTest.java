@@ -1,6 +1,7 @@
 package de.palsoftware.scim.server.impl.controller;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import de.palsoftware.scim.server.impl.entity.ScimAsyncEvent;
 import de.palsoftware.scim.server.impl.model.Workspace;
 import de.palsoftware.scim.server.impl.repository.ScimAsyncEventRepository;
@@ -41,7 +42,7 @@ class ScimAsyncEventControllerTest {
     @BeforeEach
     void setUp() {
         repository = Mockito.mock(ScimAsyncEventRepository.class);
-        objectMapper = new ObjectMapper();
+        objectMapper = JsonMapper.builder().build();
         asyncEventService = Mockito.mock(ScimAsyncEventService.class);
         controller = new ScimAsyncEventController(repository, objectMapper, asyncEventService);
 

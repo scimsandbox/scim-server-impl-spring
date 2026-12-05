@@ -1,6 +1,6 @@
 package de.palsoftware.scim.server.impl.security;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import de.palsoftware.scim.server.impl.filter.ThrottlingFilter;
 import de.palsoftware.scim.server.impl.metrics.ScimRequestMetricAttributes;
 import de.palsoftware.scim.server.impl.model.Workspace;
@@ -37,7 +37,7 @@ class BearerTokenAuthFilterTest {
     @BeforeEach
     void setUp() {
         tokenRepository = Mockito.mock(WorkspaceTokenRepository.class);
-        filter = new BearerTokenAuthFilter(tokenRepository, new ObjectMapper());
+        filter = new BearerTokenAuthFilter(tokenRepository, JsonMapper.builder().build());
         filterChain = Mockito.mock(FilterChain.class);
     }
 
@@ -60,7 +60,7 @@ class BearerTokenAuthFilterTest {
         BearerTokenAuthFilter guardedFilter = new BearerTokenAuthFilter(
                 tokenRepository,
                 null,
-                new ObjectMapper(),
+                JsonMapper.builder().build(),
                 new ThrottlingFilter.UnauthenticatedLookupLimiter() {
                     @Override
                     public boolean isKnownActiveToken(String tokenCacheKey) {
@@ -352,7 +352,7 @@ class BearerTokenAuthFilterTest {
         when(workspaceRepository.existsById(unknownWorkspaceId)).thenReturn(false);
 
         BearerTokenAuthFilter wsFilter = new BearerTokenAuthFilter(
-                tokenRepository, workspaceRepository, new ObjectMapper());
+                tokenRepository, workspaceRepository, JsonMapper.builder().build());
         MockHttpServletRequest request = new MockHttpServletRequest("GET",
                 "/ws/" + unknownWorkspaceId + "/scim/v2/ServiceProviderConfig");
         MockHttpServletResponse response = new MockHttpServletResponse();
@@ -375,7 +375,7 @@ class BearerTokenAuthFilterTest {
         when(workspaceRepository.existsById(workspaceId)).thenReturn(true);
 
         BearerTokenAuthFilter wsFilter = new BearerTokenAuthFilter(
-                tokenRepository, workspaceRepository, new ObjectMapper());
+                tokenRepository, workspaceRepository, JsonMapper.builder().build());
         MockHttpServletRequest request = new MockHttpServletRequest("GET",
                 "/ws/" + workspaceId + "/scim/v2/ServiceProviderConfig");
         MockHttpServletResponse response = new MockHttpServletResponse();
@@ -416,7 +416,7 @@ class BearerTokenAuthFilterTest {
             }
         };
         BearerTokenAuthFilter guardedFilter = new BearerTokenAuthFilter(
-                tokenRepository, null, new ObjectMapper(), trackingLimiter);
+                tokenRepository, null, JsonMapper.builder().build(), trackingLimiter);
 
         // 1. 513-char and 8192-char tokens are rejected before SHA-256, cache, or DB lookup
         for (int len : List.of(BearerTokenAuthFilter.MAX_BEARER_TOKEN_LENGTH + 1, 8192)) {
@@ -465,7 +465,7 @@ class BearerTokenAuthFilterTest {
         ThrottlingFilter.UnauthenticatedLookupLimiter limiter =
                 ThrottlingFilter.createUnauthenticatedLookupLimiter(200.0, 200, 0.5, 1, 0.0, 0, Duration.ZERO);
         BearerTokenAuthFilter guardedFilter = new BearerTokenAuthFilter(
-                tokenRepository, null, new ObjectMapper(), limiter);
+                tokenRepository, null, JsonMapper.builder().build(), limiter);
 
         // Even with burst = 1, 3 distinct valid tokens all succeed because each cold-miss permit is refunded!
         for (int i = 1; i <= 3; i++) {
@@ -489,7 +489,7 @@ class BearerTokenAuthFilterTest {
 
         // Null limiter in 4-arg constructor defaults safely to NOOP
         BearerTokenAuthFilter nullLimiterFilter = new BearerTokenAuthFilter(
-                tokenRepository, null, new ObjectMapper(), null);
+                tokenRepository, null, JsonMapper.builder().build(), null);
         MockHttpServletRequest okReq = new MockHttpServletRequest("GET", "/ws/" + workspaceId + "/scim/v2/Users");
         okReq.addHeader("Authorization", "Bearer active-token-1");
         MockHttpServletResponse okResp = new MockHttpServletResponse();
@@ -509,7 +509,7 @@ class BearerTokenAuthFilterTest {
         ThrottlingFilter.UnauthenticatedLookupLimiter limiter =
                 ThrottlingFilter.createUnauthenticatedLookupLimiter(200.0, 200, 0.5, 1, 0.5, 5, Duration.ZERO);
         BearerTokenAuthFilter guardedFilter = new BearerTokenAuthFilter(
-                tokenRepository, null, new ObjectMapper(), limiter);
+                tokenRepository, null, JsonMapper.builder().build(), limiter);
 
         // 1. Warm valid token on workspaceA (burst=1 permit acquired then refunded -> 1 permit left)
         String rawExpiringToken = "soon-expiring-token";
@@ -597,7 +597,7 @@ class BearerTokenAuthFilterTest {
         ThrottlingFilter.UnauthenticatedLookupLimiter limiter =
                 ThrottlingFilter.createUnauthenticatedLookupLimiter(200.0, 200, 0.5, 2, 0.25, 1, Duration.ZERO);
         BearerTokenAuthFilter wsFilter = new BearerTokenAuthFilter(
-                tokenRepository, workspaceRepository, new ObjectMapper(), limiter);
+                tokenRepository, workspaceRepository, JsonMapper.builder().build(), limiter);
 
         String[] discoveryIps = {"198.51.100.1", "198.51.100.2"};
         String[] discoveryUris = {

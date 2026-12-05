@@ -1,8 +1,9 @@
 package de.palsoftware.scim.server.impl.scim.pagination;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import de.palsoftware.scim.server.impl.scim.error.ScimException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -37,7 +38,7 @@ public final class ScimCursorCodec {
     private static final String HMAC_ALGO = "HmacSHA256";
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
     private static final byte[] EPHEMERAL_FALLBACK_KEY = generateEphemeralKey();
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JsonMapper.builder().build();
     private static volatile byte[] hmacSecret = initHmacSecret();
 
     public record CursorPayload(
@@ -141,7 +142,7 @@ public final class ScimCursorCodec {
         try {
             byte[] jsonBytes = OBJECT_MAPPER.writeValueAsBytes(payload);
             return signAndEncode(jsonBytes);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Failed to serialize cursor payload", e);
         }
     }

@@ -1,6 +1,7 @@
 package de.palsoftware.scim.server.impl.service;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import de.palsoftware.scim.server.impl.entity.ScimAsyncEvent;
 import de.palsoftware.scim.server.impl.model.Workspace;
 import de.palsoftware.scim.server.impl.repository.ScimAsyncEventRepository;
@@ -252,6 +253,8 @@ public class ScimAsyncEventService {
         try {
             setPayload = buildSetPayload(
                     baseUrl, txnId, canonicalOp, resourceType, effectiveResourceId, cleanResource, effectiveModifiedAttrs);
+        } catch (JacksonException e) {
+            throw new IllegalStateException("Failed to build async SET payload", e);
         } catch (RuntimeException re) {
             throw re;
         } catch (Exception e) {

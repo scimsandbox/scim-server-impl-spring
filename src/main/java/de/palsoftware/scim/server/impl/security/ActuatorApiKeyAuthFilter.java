@@ -1,6 +1,6 @@
 package de.palsoftware.scim.server.impl.security;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import de.palsoftware.scim.server.impl.scim.error.ScimFilterErrorWriter;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;

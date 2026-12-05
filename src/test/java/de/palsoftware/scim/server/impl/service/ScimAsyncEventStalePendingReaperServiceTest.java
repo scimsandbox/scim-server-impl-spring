@@ -1,6 +1,7 @@
 package de.palsoftware.scim.server.impl.service;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import de.palsoftware.scim.server.impl.entity.ScimAsyncEvent;
 import de.palsoftware.scim.server.impl.model.Workspace;
 import de.palsoftware.scim.server.impl.repository.ScimAsyncEventRepository;
@@ -53,7 +54,7 @@ class ScimAsyncEventStalePendingReaperServiceTest {
         }
     };
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JsonMapper.builder().build();
 
     private ScimAsyncEventStalePendingReaperService createService(boolean enabled, Duration timeout) {
         return new ScimAsyncEventStalePendingReaperService(

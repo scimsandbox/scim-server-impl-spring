@@ -1,8 +1,8 @@
 package de.palsoftware.scim.server.impl.controller;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 import de.palsoftware.scim.server.impl.entity.ScimAsyncEvent;
 import de.palsoftware.scim.server.impl.repository.ScimAsyncEventRepository;
 import de.palsoftware.scim.server.impl.scim.error.ScimException;
@@ -106,7 +106,7 @@ public class ScimAsyncEventController extends ScimBaseController {
     private Object parseCompletedPayload(String rawPayload) {
         try {
             return objectMapper.readValue(rawPayload, MAP_TYPE_REF);
-        } catch (JsonProcessingException _) {
+        } catch (JacksonException _) {
             return rawPayload;
         }
     }
@@ -118,7 +118,7 @@ public class ScimAsyncEventController extends ScimBaseController {
         try {
             Map<String, Object> parsed = objectMapper.readValue(rawPayload, MAP_TYPE_REF);
             return (parsed != null && parsed.containsKey("events")) ? parsed : null;
-        } catch (JsonProcessingException _) {
+        } catch (JacksonException _) {
             return null;
         }
     }

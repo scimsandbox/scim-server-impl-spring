@@ -21,23 +21,22 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
-import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
+import org.springframework.boot.micrometer.metrics.test.autoconfigure.AutoConfigureMetrics;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureRestTestClient;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.boot.test.web.server.LocalManagementPort;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.data.domain.PageRequest;
-import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
-import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
-import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.test.web.servlet.client.EntityExchangeResult;
+import org.springframework.test.web.servlet.client.RestTestClient;
 
 import java.io.ByteArrayInputStream;
 import java.net.URI;
@@ -59,7 +58,8 @@ import static org.assertj.core.api.Assertions.assertThat;
         classes = {ScimServerApplication.class, SecurityConfigIntegrationTest.CountingThrottlingConfig.class},
         webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT
 )
-@AutoConfigureObservability
+@AutoConfigureMetrics
+@AutoConfigureRestTestClient
 @ActiveProfiles("test")
 @TestPropertySource(properties = {
         "ACTUATOR_API_KEY=test-key",
@@ -146,7 +146,7 @@ class SecurityConfigIntegrationTest extends PostgresIntegrationTestSupport {
     private ApplicationContext applicationContext;
 
     @Autowired
-    private TestRestTemplate restTemplate;
+    private RestTestClient restTestClient;
 
     @Autowired
     private WorkspaceRepository workspaceRepository;
@@ -181,6 +181,35 @@ class SecurityConfigIntegrationTest extends PostgresIntegrationTestSupport {
         return new WorkspaceAuth(ws, rawToken);
     }
 
+    private EntityExchangeResult<String> get(String path, HttpHeaders headers, Object... uriVariables) {
+        return restTestClient.get()
+                .uri(path, uriVariables)
+                .headers(h -> h.addAll(headers))
+                .exchange()
+                .returnResult(String.class);
+    }
+
+    private EntityExchangeResult<String> getAbsolute(String fullUrl, HttpHeaders headers) {
+        return restTestClient.get()
+                .uri(URI.create(fullUrl))
+                .headers(h -> {
+                    if (headers != null) {
+                        h.addAll(headers);
+                    }
+                })
+                .exchange()
+                .returnResult(String.class);
+    }
+
+    private EntityExchangeResult<String> post(String path, HttpHeaders headers, String body) {
+        return restTestClient.post()
+                .uri(path)
+                .headers(h -> h.addAll(headers))
+                .body(body)
+                .exchange()
+                .returnResult(String.class);
+    }
+
     @Test
     void testScimUnmappedEndpoints_Return404Not403() {
         WorkspaceAuth auth = createAuthenticatedWorkspace();
@@ -189,27 +218,22 @@ class SecurityConfigIntegrationTest extends PostgresIntegrationTestSupport {
         HttpHeaders headers = new HttpHeaders();
         headers.set("Authorization", "Bearer " + auth.rawToken());
         headers.set("X-Forwarded-For", "198.51.100.10");
-        HttpEntity<?> entity = new HttpEntity<>(headers);
 
         // 1. Test existing endpoint (Users) to verify 200 OK
-        ResponseEntity<String> usersResponse = restTemplate.exchange(
-                "/ws/" + ws.getId() + "/scim/v2/Users", HttpMethod.GET, entity, String.class);
-        assertThat(usersResponse.getStatusCode()).isEqualTo(HttpStatus.OK);
+        EntityExchangeResult<String> usersResponse = get("/ws/" + ws.getId() + "/scim/v2/Users", headers);
+        assertThat(usersResponse.getStatus()).isEqualTo(HttpStatus.OK);
 
         // 2. Test /Me endpoint -> Expect 501 (Not Implemented, endpoint now exists per RFC 7644 §3.11)
-        ResponseEntity<String> meResponse = restTemplate.exchange(
-                "/ws/" + ws.getId() + "/scim/v2/Me", HttpMethod.GET, entity, String.class);
-        assertThat(meResponse.getStatusCode()).isEqualTo(HttpStatus.NOT_IMPLEMENTED);
+        EntityExchangeResult<String> meResponse = get("/ws/" + ws.getId() + "/scim/v2/Me", headers);
+        assertThat(meResponse.getStatus()).isEqualTo(HttpStatus.NOT_IMPLEMENTED);
 
         // 3. Test arbitrary unmapped UUID endpoint -> Expect 404 (not 403!)
-        ResponseEntity<String> uuidResponse = restTemplate.exchange(
-                "/ws/" + ws.getId() + "/scim/v2/" + UUID.randomUUID(), HttpMethod.GET, entity, String.class);
-        assertThat(uuidResponse.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        EntityExchangeResult<String> uuidResponse = get("/ws/" + ws.getId() + "/scim/v2/" + UUID.randomUUID(), headers);
+        assertThat(uuidResponse.getStatus()).isEqualTo(HttpStatus.NOT_FOUND);
 
         // 4. Test arbitrary unmapped string endpoint -> Expect 404 (not 403!)
-        ResponseEntity<String> randomResponse = restTemplate.exchange(
-                "/ws/" + ws.getId() + "/scim/v2/NonExistentResource", HttpMethod.GET, entity, String.class);
-        assertThat(randomResponse.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+        EntityExchangeResult<String> randomResponse = get("/ws/" + ws.getId() + "/scim/v2/NonExistentResource", headers);
+        assertThat(randomResponse.getStatus()).isEqualTo(HttpStatus.NOT_FOUND);
     }
 
     @Test
@@ -218,34 +242,31 @@ class SecurityConfigIntegrationTest extends PostgresIntegrationTestSupport {
 
         // 1. Unauthenticated /actuator/health succeeds (200) without exposing components, consuming 0 permits
         int beforeHealth = CountingThrottlingConfig.PERMIT_ACQUISITIONS.get();
-        ResponseEntity<String> unauthHealth = restTemplate.getForEntity(mgmtBase + "/actuator/health", String.class);
-        assertThat(unauthHealth.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(unauthHealth.getBody()).contains("\"status\":\"UP\"").doesNotContain("\"components\"");
+        EntityExchangeResult<String> unauthHealth = getAbsolute(mgmtBase + "/actuator/health", null);
+        assertThat(unauthHealth.getStatus()).isEqualTo(HttpStatus.OK);
+        assertThat(unauthHealth.getResponseBody()).contains("\"status\":\"UP\"").doesNotContain("\"components\"");
         assertThat(CountingThrottlingConfig.PERMIT_ACQUISITIONS.get() - beforeHealth).isZero();
 
         // 2. /actuator/prometheus without key -> 401
-        ResponseEntity<String> missingKeyResp = restTemplate.getForEntity(mgmtBase + "/actuator/prometheus", String.class);
-        assertThat(missingKeyResp.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        EntityExchangeResult<String> missingKeyResp = getAbsolute(mgmtBase + "/actuator/prometheus", null);
+        assertThat(missingKeyResp.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
 
         // 3. /actuator/prometheus with wrong key -> 401
         HttpHeaders wrongHeaders = new HttpHeaders();
         wrongHeaders.set("X-API-Key", "wrong-key");
-        ResponseEntity<String> wrongKeyResp = restTemplate.exchange(
-                mgmtBase + "/actuator/prometheus", HttpMethod.GET, new HttpEntity<>(wrongHeaders), String.class);
-        assertThat(wrongKeyResp.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        EntityExchangeResult<String> wrongKeyResp = getAbsolute(mgmtBase + "/actuator/prometheus", wrongHeaders);
+        assertThat(wrongKeyResp.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
 
         // 4. /actuator/prometheus with valid X-API-Key -> 200 OK
         HttpHeaders validHeaders = new HttpHeaders();
         validHeaders.set("X-API-Key", "test-key");
-        ResponseEntity<String> validResp = restTemplate.exchange(
-                mgmtBase + "/actuator/prometheus", HttpMethod.GET, new HttpEntity<>(validHeaders), String.class);
-        assertThat(validResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        EntityExchangeResult<String> validResp = getAbsolute(mgmtBase + "/actuator/prometheus", validHeaders);
+        assertThat(validResp.getStatus()).isEqualTo(HttpStatus.OK);
 
         // 5. /actuator/health with valid X-API-Key -> 200 OK with components authorized
-        ResponseEntity<String> authHealth = restTemplate.exchange(
-                mgmtBase + "/actuator/health", HttpMethod.GET, new HttpEntity<>(validHeaders), String.class);
-        assertThat(authHealth.getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(authHealth.getBody()).contains("\"components\"");
+        EntityExchangeResult<String> authHealth = getAbsolute(mgmtBase + "/actuator/health", validHeaders);
+        assertThat(authHealth.getStatus()).isEqualTo(HttpStatus.OK);
+        assertThat(authHealth.getResponseBody()).contains("\"components\"");
     }
 
     @Test
@@ -259,13 +280,9 @@ class SecurityConfigIntegrationTest extends PostgresIntegrationTestSupport {
         headers.set("X-Forwarded-For", "198.51.100.11");
 
         int before = CountingThrottlingConfig.PERMIT_ACQUISITIONS.get();
-        ResponseEntity<String> resp = restTemplate.exchange(
-                "/ws/" + auth.workspace().getId() + "/scim/v2/Users",
-                HttpMethod.GET,
-                new HttpEntity<>(headers),
-                String.class);
+        EntityExchangeResult<String> resp = get("/ws/" + auth.workspace().getId() + "/scim/v2/Users", headers);
 
-        assertThat(resp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(resp.getStatus()).isEqualTo(HttpStatus.OK);
         assertThat(CountingThrottlingConfig.PERMIT_ACQUISITIONS.get() - before).isEqualTo(1);
     }
 
@@ -279,15 +296,10 @@ class SecurityConfigIntegrationTest extends PostgresIntegrationTestSupport {
         HttpHeaders invalidHeaders = new HttpHeaders();
         invalidHeaders.set("Authorization", "Bearer invalid-flood-token");
         invalidHeaders.set("X-Forwarded-For", "203.0.113.99");
-        HttpEntity<?> invalidEntity = new HttpEntity<>(invalidHeaders);
 
         for (int i = 0; i < 6; i++) {
-            ResponseEntity<String> unauthResp = restTemplate.exchange(
-                    "/ws/" + workspaceA.workspace().getId() + "/scim/v2/Users",
-                    HttpMethod.GET,
-                    invalidEntity,
-                    String.class);
-            assertThat(unauthResp.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+            EntityExchangeResult<String> unauthResp = get("/ws/" + workspaceA.workspace().getId() + "/scim/v2/Users", invalidHeaders);
+            assertThat(unauthResp.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
         }
 
         Statistics statistics = entityManagerFactory.unwrap(SessionFactory.class).getStatistics();
@@ -298,14 +310,10 @@ class SecurityConfigIntegrationTest extends PostgresIntegrationTestSupport {
 
         // Subsequent flood from 203.0.113.99 is rejected pre-auth (429, dynamic Retry-After: 5 for 0.2 RPS) with 0 DB queries
         for (int i = 0; i < 3; i++) {
-            ResponseEntity<String> throttledResp = restTemplate.exchange(
-                    "/ws/" + workspaceA.workspace().getId() + "/scim/v2/Users",
-                    HttpMethod.GET,
-                    invalidEntity,
-                    String.class);
-            assertThat(throttledResp.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
-            assertThat(throttledResp.getHeaders().getFirst("Retry-After")).isEqualTo("5");
-            assertThat(throttledResp.getBody())
+            EntityExchangeResult<String> throttledResp = get("/ws/" + workspaceA.workspace().getId() + "/scim/v2/Users", invalidHeaders);
+            assertThat(throttledResp.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+            assertThat(throttledResp.getResponseHeaders().getFirst("Retry-After")).isEqualTo("5");
+            assertThat(throttledResp.getResponseBody())
                     .contains("urn:ietf:params:scim:api:messages:2.0:Error")
                     .contains("\"status\":\"429\"");
         }
@@ -322,34 +330,21 @@ class SecurityConfigIntegrationTest extends PostgresIntegrationTestSupport {
         HttpHeaders validHeadersA = new HttpHeaders();
         validHeadersA.set("Authorization", "Bearer " + workspaceA.rawToken());
         validHeadersA.set("X-Forwarded-For", "198.51.100.42");
-        ResponseEntity<String> respA = restTemplate.exchange(
-                "/ws/" + workspaceA.workspace().getId() + "/scim/v2/Users",
-                HttpMethod.GET,
-                new HttpEntity<>(validHeadersA),
-                String.class);
-        assertThat(respA.getStatusCode()).isEqualTo(HttpStatus.OK);
+        EntityExchangeResult<String> respA = get("/ws/" + workspaceA.workspace().getId() + "/scim/v2/Users", validHeadersA);
+        assertThat(respA.getStatus()).isEqualTo(HttpStatus.OK);
 
         // 3. Attacker IP (203.0.113.100) rotating random workspace UUIDs is also stopped after 6 requests with 0 DB queries
         HttpHeaders randomUuidHeaders = new HttpHeaders();
         randomUuidHeaders.set("Authorization", "Bearer random-uuid-flood-token");
         randomUuidHeaders.set("X-Forwarded-For", "203.0.113.100");
-        HttpEntity<?> randomUuidEntity = new HttpEntity<>(randomUuidHeaders);
         for (int i = 0; i < 6; i++) {
-            ResponseEntity<String> r = restTemplate.exchange(
-                    "/ws/" + UUID.randomUUID() + "/scim/v2/Users",
-                    HttpMethod.GET,
-                    randomUuidEntity,
-                    String.class);
-            assertThat(r.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+            EntityExchangeResult<String> r = get("/ws/" + UUID.randomUUID() + "/scim/v2/Users", randomUuidHeaders);
+            assertThat(r.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
         }
         statistics.clear();
-        ResponseEntity<String> randomUuidThrottled = restTemplate.exchange(
-                "/ws/" + UUID.randomUUID() + "/scim/v2/Users",
-                HttpMethod.GET,
-                randomUuidEntity,
-                String.class);
-        assertThat(randomUuidThrottled.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
-        assertThat(randomUuidThrottled.getHeaders().getFirst("Retry-After")).isEqualTo("5");
+        EntityExchangeResult<String> randomUuidThrottled = get("/ws/" + UUID.randomUUID() + "/scim/v2/Users", randomUuidHeaders);
+        assertThat(randomUuidThrottled.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(randomUuidThrottled.getResponseHeaders().getFirst("Retry-After")).isEqualTo("5");
         assertThat(statistics.getPrepareStatementCount()).isZero();
 
         // 4. Post-auth Tier 3 per-workspace cap enforces Workspace A's 6-token burst across multiple IPs while Workspace B stays 200 OK
@@ -357,32 +352,21 @@ class SecurityConfigIntegrationTest extends PostgresIntegrationTestSupport {
             HttpHeaders nextHeadersA = new HttpHeaders();
             nextHeadersA.set("Authorization", "Bearer " + workspaceA.rawToken());
             nextHeadersA.set("X-Forwarded-For", "198.51.100.43");
-            assertThat(restTemplate.exchange(
-                    "/ws/" + workspaceA.workspace().getId() + "/scim/v2/Users",
-                    HttpMethod.GET,
-                    new HttpEntity<>(nextHeadersA),
-                    String.class).getStatusCode()).isEqualTo(HttpStatus.OK);
+            assertThat(get("/ws/" + workspaceA.workspace().getId() + "/scim/v2/Users", nextHeadersA).getStatus())
+                    .isEqualTo(HttpStatus.OK);
         }
         HttpHeaders freshIpHeadersA = new HttpHeaders();
         freshIpHeadersA.set("Authorization", "Bearer " + workspaceA.rawToken());
         freshIpHeadersA.set("X-Forwarded-For", "198.51.100.44");
-        ResponseEntity<String> wsAThrottled = restTemplate.exchange(
-                "/ws/" + workspaceA.workspace().getId() + "/scim/v2/Users",
-                HttpMethod.GET,
-                new HttpEntity<>(freshIpHeadersA),
-                String.class);
-        assertThat(wsAThrottled.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
-        assertThat(wsAThrottled.getHeaders().getFirst("Retry-After")).isEqualTo("5");
+        EntityExchangeResult<String> wsAThrottled = get("/ws/" + workspaceA.workspace().getId() + "/scim/v2/Users", freshIpHeadersA);
+        assertThat(wsAThrottled.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(wsAThrottled.getResponseHeaders().getFirst("Retry-After")).isEqualTo("5");
 
         HttpHeaders validHeadersB = new HttpHeaders();
         validHeadersB.set("Authorization", "Bearer " + workspaceB.rawToken());
         validHeadersB.set("X-Forwarded-For", "198.51.100.44");
-        ResponseEntity<String> respB = restTemplate.exchange(
-                "/ws/" + workspaceB.workspace().getId() + "/scim/v2/Users",
-                HttpMethod.GET,
-                new HttpEntity<>(validHeadersB),
-                String.class);
-        assertThat(respB.getStatusCode()).isEqualTo(HttpStatus.OK);
+        EntityExchangeResult<String> respB = get("/ws/" + workspaceB.workspace().getId() + "/scim/v2/Users", validHeadersB);
+        assertThat(respB.getStatus()).isEqualTo(HttpStatus.OK);
 
         // 5. Distributed invalid-token flood across 10 distinct IPs (198.18.0.1..198.18.0.10 x 4 = 40 requests,
         //    each IP under per-ip-burst=6):
@@ -394,23 +378,18 @@ class SecurityConfigIntegrationTest extends PostgresIntegrationTestSupport {
             HttpHeaders distributedInvalidHeaders = new HttpHeaders();
             distributedInvalidHeaders.set("Authorization", "Bearer distributed-bad-" + ipIdx);
             distributedInvalidHeaders.set("X-Forwarded-For", "198.18.0." + ipIdx);
-            HttpEntity<?> distributedInvalidEntity = new HttpEntity<>(distributedInvalidHeaders);
             for (int reqIdx = 0; reqIdx < 4; reqIdx++) {
                 distributedAttempt++;
                 if (distributedAttempt == 13) {
                     statistics.clear();
                 }
-                ResponseEntity<String> distResp = restTemplate.exchange(
-                        "/ws/" + workspaceB.workspace().getId() + "/scim/v2/Users",
-                        HttpMethod.GET,
-                        distributedInvalidEntity,
-                        String.class);
+                EntityExchangeResult<String> distResp = get("/ws/" + workspaceB.workspace().getId() + "/scim/v2/Users", distributedInvalidHeaders);
                 if (distributedAttempt <= 12) {
-                    assertThat(distResp.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+                    assertThat(distResp.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
                 } else {
-                    assertThat(distResp.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+                    assertThat(distResp.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
                     // 0.05 RPS (1 token per 20s) yields Retry-After=20s at 0ms elapsed (immune to multi-second CI stalls)
-                    assertThat(Integer.parseInt(distResp.getHeaders().getFirst("Retry-After"))).isBetween(10, 20);
+                    assertThat(Integer.parseInt(distResp.getResponseHeaders().getFirst("Retry-After"))).isBetween(10, 20);
                 }
             }
         }
@@ -420,12 +399,8 @@ class SecurityConfigIntegrationTest extends PostgresIntegrationTestSupport {
         HttpHeaders postFloodHeadersB = new HttpHeaders();
         postFloodHeadersB.set("Authorization", "Bearer " + workspaceB.rawToken());
         postFloodHeadersB.set("X-Forwarded-For", "198.51.100.45");
-        ResponseEntity<String> postFloodRespB = restTemplate.exchange(
-                "/ws/" + workspaceB.workspace().getId() + "/scim/v2/Users",
-                HttpMethod.GET,
-                new HttpEntity<>(postFloodHeadersB),
-                String.class);
-        assertThat(postFloodRespB.getStatusCode()).isEqualTo(HttpStatus.OK);
+        EntityExchangeResult<String> postFloodRespB = get("/ws/" + workspaceB.workspace().getId() + "/scim/v2/Users", postFloodHeadersB);
+        assertThat(postFloodRespB.getStatus()).isEqualTo(HttpStatus.OK);
 
         // Revoking Workspace B's token in PostgreSQL takes effect on the VERY NEXT request (401, 0 ms stale window)
         // AND evicts Workspace B's token from verifiedTokenHashes so the subsequent request gets 429 with 0 SQL!
@@ -438,21 +413,13 @@ class SecurityConfigIntegrationTest extends PostgresIntegrationTestSupport {
         HttpHeaders revokedHeadersB = new HttpHeaders();
         revokedHeadersB.set("Authorization", "Bearer " + workspaceB.rawToken());
         revokedHeadersB.set("X-Forwarded-For", "198.51.100.46");
-        ResponseEntity<String> firstRevokedRespB = restTemplate.exchange(
-                "/ws/" + workspaceB.workspace().getId() + "/scim/v2/Users",
-                HttpMethod.GET,
-                new HttpEntity<>(revokedHeadersB),
-                String.class);
-        assertThat(firstRevokedRespB.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        EntityExchangeResult<String> firstRevokedRespB = get("/ws/" + workspaceB.workspace().getId() + "/scim/v2/Users", revokedHeadersB);
+        assertThat(firstRevokedRespB.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
 
         statistics.clear();
-        ResponseEntity<String> secondRevokedRespB = restTemplate.exchange(
-                "/ws/" + workspaceB.workspace().getId() + "/scim/v2/Users",
-                HttpMethod.GET,
-                new HttpEntity<>(revokedHeadersB),
-                String.class);
-        assertThat(secondRevokedRespB.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
-        assertThat(Integer.parseInt(secondRevokedRespB.getHeaders().getFirst("Retry-After"))).isBetween(10, 20);
+        EntityExchangeResult<String> secondRevokedRespB = get("/ws/" + workspaceB.workspace().getId() + "/scim/v2/Users", revokedHeadersB);
+        assertThat(secondRevokedRespB.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(Integer.parseInt(secondRevokedRespB.getResponseHeaders().getFirst("Retry-After"))).isBetween(10, 20);
         assertThat(statistics.getPrepareStatementCount()).isZero();
     }
 
@@ -471,26 +438,17 @@ class SecurityConfigIntegrationTest extends PostgresIntegrationTestSupport {
         HttpHeaders attackerHeaders = new HttpHeaders();
         attackerHeaders.set("Authorization", "Bearer single-ip-junk");
         attackerHeaders.set("X-Forwarded-For", "203.0.113.201");
-        HttpEntity<?> attackerEntity = new HttpEntity<>(attackerHeaders);
 
         for (int i = 0; i < 2; i++) {
-            ResponseEntity<String> unauthResp = restTemplate.exchange(
-                    "/ws/" + coldWorkspace.workspace().getId() + "/scim/v2/Users",
-                    HttpMethod.GET,
-                    attackerEntity,
-                    String.class);
-            assertThat(unauthResp.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+            EntityExchangeResult<String> unauthResp = get("/ws/" + coldWorkspace.workspace().getId() + "/scim/v2/Users", attackerHeaders);
+            assertThat(unauthResp.getStatus()).isEqualTo(HttpStatus.UNAUTHORIZED);
         }
 
         statistics.clear();
         for (int i = 0; i < 3; i++) {
-            ResponseEntity<String> throttledResp = restTemplate.exchange(
-                    "/ws/" + coldWorkspace.workspace().getId() + "/scim/v2/Users",
-                    HttpMethod.GET,
-                    attackerEntity,
-                    String.class);
-            assertThat(throttledResp.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
-            assertThat(throttledResp.getHeaders().getFirst("Retry-After")).isEqualTo("5");
+            EntityExchangeResult<String> throttledResp = get("/ws/" + coldWorkspace.workspace().getId() + "/scim/v2/Users", attackerHeaders);
+            assertThat(throttledResp.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+            assertThat(throttledResp.getResponseHeaders().getFirst("Retry-After")).isEqualTo("5");
         }
         assertThat(statistics.getPrepareStatementCount()).isZero();
 
@@ -498,12 +456,8 @@ class SecurityConfigIntegrationTest extends PostgresIntegrationTestSupport {
         HttpHeaders coldValidHeaders = new HttpHeaders();
         coldValidHeaders.set("Authorization", "Bearer " + coldWorkspace.rawToken());
         coldValidHeaders.set("X-Forwarded-For", "198.51.100.201");
-        ResponseEntity<String> coldOkResp = restTemplate.exchange(
-                "/ws/" + coldWorkspace.workspace().getId() + "/scim/v2/Users",
-                HttpMethod.GET,
-                new HttpEntity<>(coldValidHeaders),
-                String.class);
-        assertThat(coldOkResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        EntityExchangeResult<String> coldOkResp = get("/ws/" + coldWorkspace.workspace().getId() + "/scim/v2/Users", coldValidHeaders);
+        assertThat(coldOkResp.getStatus()).isEqualTo(HttpStatus.OK);
     }
 
     @Test
@@ -619,12 +573,8 @@ class SecurityConfigIntegrationTest extends PostgresIntegrationTestSupport {
         bulkHeaders.set("Authorization", "Bearer " + auth.rawToken());
         bulkHeaders.set("X-Forwarded-For", "198.51.100.51");
         bulkHeaders.setContentType(MediaType.parseMediaType("application/scim+json"));
-        ResponseEntity<String> bulkResp = restTemplate.exchange(
-                "/ws/" + wsId + "/scim/v2/Bulk",
-                HttpMethod.POST,
-                new HttpEntity<>(validBulkJson, bulkHeaders),
-                String.class);
-        assertThat(bulkResp.getStatusCode()).isEqualTo(HttpStatus.OK);
+        EntityExchangeResult<String> bulkResp = post("/ws/" + wsId + "/scim/v2/Bulk", bulkHeaders, validBulkJson);
+        assertThat(bulkResp.getStatus()).isEqualTo(HttpStatus.OK);
     }
 
     @Test
@@ -641,23 +591,14 @@ class SecurityConfigIntegrationTest extends PostgresIntegrationTestSupport {
         String userJson = "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\"],"
                 + "\"userName\":\"utf8pw-" + UUID.randomUUID() + "\","
                 + "\"password\":\"" + "€".repeat(25) + "\"}";
-        ResponseEntity<String> pwResp = restTemplate.exchange(
-                "/ws/" + wsId + "/scim/v2/Users",
-                HttpMethod.POST,
-                new HttpEntity<>(userJson, headers),
-                String.class);
-        assertThat(pwResp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-        assertThat(pwResp.getBody()).contains("\"scimType\":\"invalidValue\"");
+        EntityExchangeResult<String> pwResp = post("/ws/" + wsId + "/scim/v2/Users", headers, userJson);
+        assertThat(pwResp.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(pwResp.getResponseBody()).contains("\"scimType\":\"invalidValue\"");
 
         // 2. Deeply nested filter -> 400 invalidFilter
         String deepFilter = "(".repeat(25) + "userName eq \"a\"" + ")".repeat(25);
-        ResponseEntity<String> filterResp = restTemplate.exchange(
-                "/ws/" + wsId + "/scim/v2/Users?filter={filter}",
-                HttpMethod.GET,
-                new HttpEntity<>(headers),
-                String.class,
-                deepFilter);
-        assertThat(filterResp.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-        assertThat(filterResp.getBody()).contains("\"scimType\":\"invalidFilter\"");
+        EntityExchangeResult<String> filterResp = get("/ws/" + wsId + "/scim/v2/Users?filter={filter}", headers, deepFilter);
+        assertThat(filterResp.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(filterResp.getResponseBody()).contains("\"scimType\":\"invalidFilter\"");
     }
 }

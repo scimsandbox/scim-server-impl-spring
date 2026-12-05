@@ -1,7 +1,8 @@
 package de.palsoftware.scim.server.impl.service;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import de.palsoftware.scim.server.impl.entity.ScimAsyncEvent;
 import de.palsoftware.scim.server.impl.model.Workspace;
 import de.palsoftware.scim.server.impl.repository.ScimAsyncEventRepository;
@@ -38,7 +39,7 @@ class ScimAsyncEventServiceTest {
     void setUp() {
         asyncEventRepository = Mockito.mock(ScimAsyncEventRepository.class);
         workspaceRepository = Mockito.mock(WorkspaceRepository.class);
-        objectMapper = new ObjectMapper();
+        objectMapper = JsonMapper.builder().build();
 
         mockWorkspace = new Workspace();
         mockWorkspace.setId(workspaceId);

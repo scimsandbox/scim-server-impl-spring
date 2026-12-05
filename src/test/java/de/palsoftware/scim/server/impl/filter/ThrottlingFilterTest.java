@@ -1,6 +1,7 @@
 package de.palsoftware.scim.server.impl.filter;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import de.palsoftware.scim.server.impl.metrics.ScimOperationMetricsFilter;
 import de.palsoftware.scim.server.impl.metrics.ScimRequestMetricAttributes;
 import de.palsoftware.scim.server.impl.model.Workspace;
@@ -49,7 +50,7 @@ import static org.mockito.Mockito.when;
 
 class ThrottlingFilterTest {
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JsonMapper.builder().build();
     private FilterChain filterChain;
 
     @BeforeEach

@@ -41,8 +41,6 @@ spring:
         "[order_inserts]": true
         "[order_updates]": true
   jackson:
-    serialization:
-      write-dates-as-timestamps: false
     default-property-inclusion: non_null
 
 logging:
