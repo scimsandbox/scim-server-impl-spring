@@ -660,14 +660,14 @@ class ScimAsyncEventServiceTest {
         savedEvent.setCreatedAt(Instant.now());
         stubSavedEventTransitions(savedEvent);
 
-        // Self-referential map causes real Jackson 3 serialization failure in buildSetPayload,
-        // while the fallback error SET payload (which omits the resource) serializes cleanly.
-        Map<String, Object> cyclic = new java.util.LinkedHashMap<>();
-        cyclic.put("self", cyclic);
+        // Nested map with a null key triggers a clean DatabindException (JacksonException) in
+        // buildSetPayload, while the fallback error SET payload (which omits the resource) serializes cleanly.
+        Map<Object, Object> badMap = new java.util.LinkedHashMap<>();
+        badMap.put(null, "v");
         Map<String, Object> unserializableResource = new java.util.LinkedHashMap<>();
         unserializableResource.put("id", UUID.randomUUID().toString());
         unserializableResource.put("userName", "jackson.fail");
-        unserializableResource.put("cycle", cyclic);
+        unserializableResource.put("bad", badMap);
 
         UUID txnId = failingService.submitAsync(
                 workspaceId,
