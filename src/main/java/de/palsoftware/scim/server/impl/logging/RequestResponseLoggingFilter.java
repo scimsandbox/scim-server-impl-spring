@@ -1,10 +1,11 @@
 package de.palsoftware.scim.server.impl.logging;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 import de.palsoftware.scim.server.impl.model.ScimRequestLog;
 import de.palsoftware.scim.server.impl.repository.ScimRequestLogRepository;
 import de.palsoftware.scim.server.impl.repository.WorkspaceRepository;
@@ -28,7 +29,6 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Deque;
-import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -38,7 +38,7 @@ public class RequestResponseLoggingFilter extends OncePerRequestFilter {
 
     private static final String REDACTED = "[REDACTED]";
     private static final String QUOTED_REDACTED = "\"[REDACTED]\"";
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JsonMapper.builder().build();
     private static final int MAX_BODY_CHARS = 20000;
     private static final int MAX_DECODED_TOKEN_LEN = 512;
 
@@ -266,11 +266,7 @@ public class RequestResponseLoggingFilter extends OncePerRequestFilter {
 
     private static boolean redactObjectNode(ObjectNode obj) {
         boolean patchTargetsSensitive = hasSensitivePatchPath(obj);
-        List<String> keys = new ArrayList<>();
-        Iterator<String> fieldNames = obj.fieldNames();
-        while (fieldNames.hasNext()) {
-            keys.add(fieldNames.next());
-        }
+        List<String> keys = new ArrayList<>(obj.propertyNames());
 
         boolean modified = false;
         for (String key : keys) {
@@ -279,7 +275,7 @@ public class RequestResponseLoggingFilter extends OncePerRequestFilter {
                 continue;
             }
             if (isSensitiveAttributeOrPath(key) || (patchTargetsSensitive && "value".equalsIgnoreCase(key))) {
-                obj.set(key, TextNode.valueOf(REDACTED));
+                obj.set(key, StringNode.valueOf(REDACTED));
                 modified = true;
             } else if ((child.isObject() || child.isArray()) && redactJsonNode(child)) {
                 modified = true;
@@ -289,12 +285,10 @@ public class RequestResponseLoggingFilter extends OncePerRequestFilter {
     }
 
     private static boolean hasSensitivePatchPath(ObjectNode obj) {
-        Iterator<String> fieldNames = obj.fieldNames();
-        while (fieldNames.hasNext()) {
-            String key = fieldNames.next();
+        for (String key : obj.propertyNames()) {
             if ("path".equalsIgnoreCase(key)) {
                 JsonNode pathVal = obj.get(key);
-                if (pathVal != null && pathVal.isTextual() && isSensitiveAttributeOrPath(pathVal.asText())) {
+                if (pathVal != null && pathVal.isString() && isSensitiveAttributeOrPath(pathVal.asString())) {
                     return true;
                 }
             }

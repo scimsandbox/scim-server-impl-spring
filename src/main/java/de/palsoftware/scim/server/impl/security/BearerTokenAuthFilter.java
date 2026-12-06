@@ -1,6 +1,6 @@
 package de.palsoftware.scim.server.impl.security;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import de.palsoftware.scim.server.impl.filter.ThrottlingFilter;
 import de.palsoftware.scim.server.impl.metrics.ScimRequestMetricAttributes;
 import de.palsoftware.scim.server.impl.model.Workspace;

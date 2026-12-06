@@ -1,6 +1,7 @@
 package de.palsoftware.scim.server.impl.filter;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import de.palsoftware.scim.server.impl.scim.error.ScimException;
 import de.palsoftware.scim.server.impl.scim.error.ScimFilterErrorWriter;
 import de.palsoftware.scim.server.impl.security.RequestPaths;
@@ -44,7 +45,7 @@ public class PayloadSizeLimitFilter extends OncePerRequestFilter {
     }
 
     public PayloadSizeLimitFilter() {
-        this(new ObjectMapper());
+        this(JsonMapper.builder().build());
     }
 
     @Override

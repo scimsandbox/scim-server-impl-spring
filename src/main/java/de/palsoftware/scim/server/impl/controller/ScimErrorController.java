@@ -3,7 +3,7 @@ package de.palsoftware.scim.server.impl.controller;
 import de.palsoftware.scim.server.impl.scim.error.ScimFilterErrorWriter;
 import jakarta.servlet.RequestDispatcher;
 import jakarta.servlet.http.HttpServletRequest;
-import org.springframework.boot.web.servlet.error.ErrorController;
+import org.springframework.boot.webmvc.error.ErrorController;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -21,6 +21,10 @@ public class ScimErrorController implements ErrorController {
 
     private static final MediaType SCIM_JSON = MediaType.parseMediaType(ScimFilterErrorWriter.SCIM_CONTENT_TYPE);
 
+    // Servlet error dispatches preserve the original HTTP method (POST/PUT/PATCH/DELETE/GET);
+    // /error is read-only and never mutates state. Sonar's ErrorController exemption does not yet
+    // recognize Boot 4's relocated org.springframework.boot.webmvc.error.ErrorController package.
+    @SuppressWarnings("java:S3752")
     @RequestMapping("/error")
     public ResponseEntity<Map<String, Object>> handleError(HttpServletRequest request) {
         Integer statusCode = (Integer) request.getAttribute(RequestDispatcher.ERROR_STATUS_CODE);

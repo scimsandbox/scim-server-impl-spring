@@ -1,7 +1,8 @@
 package de.palsoftware.scim.server.impl;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import de.palsoftware.scim.server.impl.controller.ScimAsyncEventController;
 import de.palsoftware.scim.server.impl.controller.ScimBulkController;
 import de.palsoftware.scim.server.impl.controller.ScimDiscoveryController;
@@ -87,7 +88,7 @@ class NaComplianceUnitTest {
     private static final String ERROR_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:Error";
     private static final String SIMULATED_DB_SECRET = "scim_playground_db_secret_991";
 
-    private final ObjectMapper objectMapper = new ObjectMapper().findAndRegisterModules();
+    private final ObjectMapper objectMapper = JsonMapper.builder().findAndAddModules().build();
     private final BCryptPasswordEncoder passwordEncoder = new BCryptPasswordEncoder();
 
     private final Map<UUID, Workspace> workspaces = new ConcurrentHashMap<>();

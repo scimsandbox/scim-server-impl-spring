@@ -1,6 +1,7 @@
 package de.palsoftware.scim.server.impl.service;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 import de.palsoftware.scim.server.impl.entity.ScimAsyncEvent;
 import de.palsoftware.scim.server.impl.model.Workspace;
 import de.palsoftware.scim.server.impl.repository.ScimAsyncEventRepository;
@@ -252,9 +253,7 @@ public class ScimAsyncEventService {
         try {
             setPayload = buildSetPayload(
                     baseUrl, txnId, canonicalOp, resourceType, effectiveResourceId, cleanResource, effectiveModifiedAttrs);
-        } catch (RuntimeException re) {
-            throw re;
-        } catch (Exception e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Failed to build async SET payload", e);
         }
 
@@ -301,7 +300,7 @@ public class ScimAsyncEventService {
                                   String operation,
                                   String resourceType,
                                   UUID resourceId,
-                                  Map<String, Object> resource) throws Exception {
+                                  Map<String, Object> resource) {
         return buildSetPayload(baseUrl, txnId, operation, resourceType, resourceId, resource, null);
     }
 
@@ -315,7 +314,7 @@ public class ScimAsyncEventService {
                                   String resourceType,
                                   UUID resourceId,
                                   Map<String, Object> resource,
-                                  List<String> modifiedAttributes) throws Exception {
+                                  List<String> modifiedAttributes) {
 
         String canonicalOp = canonicalizeOperation(operation);
         Map<String, Object> sanitizedResource = sanitizeEventData(resource);

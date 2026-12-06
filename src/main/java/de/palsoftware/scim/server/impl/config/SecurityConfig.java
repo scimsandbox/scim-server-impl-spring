@@ -1,6 +1,6 @@
 package de.palsoftware.scim.server.impl.config;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import de.palsoftware.scim.server.impl.filter.PayloadSizeLimitFilter;
 import de.palsoftware.scim.server.impl.filter.ThrottlingFilter;
 import de.palsoftware.scim.server.impl.filter.WorkspaceRateLimitFilter;
@@ -13,7 +13,7 @@ import de.palsoftware.scim.server.impl.security.BearerTokenAuthFilter;
 import de.palsoftware.scim.server.impl.security.RequestPaths;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.context.properties.bind.Binder;
-import org.springframework.boot.web.context.WebServerInitializedEvent;
+import org.springframework.boot.web.server.context.WebServerInitializedEvent;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.event.EventListener;

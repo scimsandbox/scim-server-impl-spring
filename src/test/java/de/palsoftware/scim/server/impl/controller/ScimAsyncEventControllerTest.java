@@ -1,6 +1,7 @@
 package de.palsoftware.scim.server.impl.controller;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import de.palsoftware.scim.server.impl.entity.ScimAsyncEvent;
 import de.palsoftware.scim.server.impl.model.Workspace;
 import de.palsoftware.scim.server.impl.repository.ScimAsyncEventRepository;
@@ -41,7 +42,7 @@ class ScimAsyncEventControllerTest {
     @BeforeEach
     void setUp() {
         repository = Mockito.mock(ScimAsyncEventRepository.class);
-        objectMapper = new ObjectMapper();
+        objectMapper = JsonMapper.builder().build();
         asyncEventService = Mockito.mock(ScimAsyncEventService.class);
         controller = new ScimAsyncEventController(repository, objectMapper, asyncEventService);
 
@@ -301,6 +302,40 @@ class ScimAsyncEventControllerTest {
         ResponseEntity<?> response = awaitingController.getEvent(workspaceId.toString(), txnId.toString(), null, request);
         verify(mockAsyncService).awaitIfInFlight(eq(txnId), any());
         assertEquals(HttpStatus.OK, response.getStatusCode());
+    }
+
+    @Test
+    void testGetEvent_CompletedWithMalformedJsonPayload_ReturnsRawPayload() {
+        // Pre-existing fallback behavior: COMPLETED returns the stored raw payload on JacksonException
+        // (whereas FAILED requires a valid error SET with "events" and otherwise falls back to HTTP 500).
+        ScimAsyncEvent event = new ScimAsyncEvent();
+        event.setTxnId(txnId);
+        event.setWorkspace(mockWorkspace);
+        event.setStatus("COMPLETED");
+        event.setSetPayload("{not-valid-json");
+
+        when(repository.findByTxnIdAndWorkspaceId(eq(txnId), eq(workspaceId))).thenReturn(Optional.of(event));
+
+        ResponseEntity<?> response = controller.getEvent(workspaceId.toString(), txnId.toString(), null, request);
+        assertEquals(HttpStatus.OK, response.getStatusCode());
+        assertEquals(MediaType.APPLICATION_JSON, response.getHeaders().getContentType());
+        assertEquals("{not-valid-json", response.getBody());
+    }
+
+    @Test
+    void testGetEvent_FailedWithMalformedJsonPayload_FallbackThrows500() {
+        ScimAsyncEvent event = new ScimAsyncEvent();
+        event.setTxnId(txnId);
+        event.setWorkspace(mockWorkspace);
+        event.setStatus("FAILED");
+        event.setSetPayload("{not-valid-json");
+
+        when(repository.findByTxnIdAndWorkspaceId(eq(txnId), eq(workspaceId))).thenReturn(Optional.of(event));
+
+        ScimException ex = assertThrows(ScimException.class, () ->
+                controller.getEvent(workspaceId.toString(), txnId.toString(), null, request));
+        assertEquals(500, ex.getHttpStatus());
+        assertEquals("Internal server error", ex.getMessage());
     }
 
     @Test

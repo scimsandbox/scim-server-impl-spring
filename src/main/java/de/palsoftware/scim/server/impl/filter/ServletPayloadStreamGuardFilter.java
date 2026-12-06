@@ -1,6 +1,7 @@
 package de.palsoftware.scim.server.impl.filter;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import de.palsoftware.scim.server.impl.security.RequestPaths;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -36,7 +37,7 @@ public class ServletPayloadStreamGuardFilter extends OncePerRequestFilter {
     }
 
     public ServletPayloadStreamGuardFilter() {
-        this(new ObjectMapper());
+        this(JsonMapper.builder().build());
     }
 
     @Override

@@ -1,6 +1,7 @@
 package de.palsoftware.scim.server.impl.scim.error;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.ResponseEntity;
@@ -122,7 +123,7 @@ class ScimExceptionHandlerTest {
 
     @Test
     void scimFilterErrorWriter_SerializesErrorsHeadersAndTerminatesOnCyclicCauseChains() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JsonMapper.builder().build();
 
         MockHttpServletResponse unauthResp = new MockHttpServletResponse();
         ScimFilterErrorWriter.writeScimError(unauthResp, mapper, 401, null, "Missing bearer token");

@@ -19,7 +19,7 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.containers.GenericContainer;
 import org.testcontainers.containers.Network;
-import org.testcontainers.containers.PostgreSQLContainer;
+import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.containers.startupcheck.OneShotStartupCheckStrategy;
 import org.testcontainers.utility.DockerImageName;
 
@@ -33,7 +33,7 @@ public abstract class PostgresIntegrationTestSupport {
     private static final Network NETWORK = Network.newNetwork();
     private static final int MAX_STARTUP_ATTEMPTS = 3;
 
-    private static final PostgreSQLContainer<?> POSTGRES;
+    private static final PostgreSQLContainer POSTGRES;
     private static final String RESOLVED_JDBC_URL;
 
     static {
@@ -42,13 +42,13 @@ public abstract class PostgresIntegrationTestSupport {
         RESOLVED_JDBC_URL = initialized.jdbcUrl();
     }
 
-    private record InitializedPostgres(PostgreSQLContainer<?> container, String jdbcUrl) {}
+    private record InitializedPostgres(PostgreSQLContainer container, String jdbcUrl) {}
 
     @SuppressWarnings("resource")
     private static InitializedPostgres startAndInitializePostgres() {
         Exception lastFailure = null;
         for (int attempt = 1; attempt <= MAX_STARTUP_ATTEMPTS; attempt++) {
-            PostgreSQLContainer<?> candidate = new PostgreSQLContainer<>("postgres:17-alpine3.23")
+            PostgreSQLContainer candidate = new PostgreSQLContainer("postgres:17-alpine3.23")
                     .withDatabaseName("scimplayground")
                     .withUsername("scim_playground")
                     .withPassword("scim_playground")
@@ -77,7 +77,7 @@ public abstract class PostgresIntegrationTestSupport {
     }
 
     @SuppressWarnings("resource")
-    private static boolean runDbMigrations(PostgreSQLContainer<?> postgres,
+    private static boolean runDbMigrations(PostgreSQLContainer postgres,
                                            boolean explicitDbImage,
                                            boolean hasLocalSqlFallback) {
         try (GenericContainer<?> migrationContainer = new GenericContainer<>(resolveDbImage())
@@ -195,7 +195,7 @@ public abstract class PostgresIntegrationTestSupport {
         return env != null && !env.isBlank();
     }
 
-    private static String probeHostJdbcUrl(PostgreSQLContainer<?> postgres) throws SQLException {
+    private static String probeHostJdbcUrl(PostgreSQLContainer postgres) throws SQLException {
         List<String> candidates = buildCandidateJdbcUrls(postgres.getJdbcUrl());
         SQLException lastException = null;
         for (String runtimeUrl : candidates) {
