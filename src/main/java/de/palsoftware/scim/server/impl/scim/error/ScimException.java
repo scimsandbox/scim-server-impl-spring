@@ -5,6 +5,9 @@ package de.palsoftware.scim.server.impl.scim.error;
  */
 public class ScimException extends RuntimeException {
 
+    public static final String SCIM_TYPE_INVALID_PATH = "invalidPath";
+    public static final String SCIM_TYPE_INVALID_FILTER = "invalidFilter";
+
     private final int httpStatus;
     private final String scimType;
 

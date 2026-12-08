@@ -20,7 +20,7 @@ class ScimPathSyntaxTest {
                 "manager.$ref",
                 "manager.$REF",
                 "members.$Ref")) {
-            assertTrue(ScimPathSyntax.SIMPLE_ATTR_PATH.matcher(valid).matches(),
+            assertTrue(ScimPathSyntax.SIMPLE_ATTR_PATH_PATTERN.matcher(valid).matches(),
                     "Expected valid simple path: " + valid);
         }
 
@@ -38,7 +38,7 @@ class ScimPathSyntaxTest {
                 "name.givenName.extra",
                 "123bad",
                 "title with space")) {
-            assertFalse(ScimPathSyntax.SIMPLE_ATTR_PATH.matcher(invalid).matches(),
+            assertFalse(ScimPathSyntax.SIMPLE_ATTR_PATH_PATTERN.matcher(invalid).matches(),
                     "Expected invalid simple path: " + invalid);
         }
     }
@@ -111,7 +111,7 @@ class ScimPathSyntaxTest {
                     () -> ScimPathSyntax.parseValuePath(badPath),
                     "Expected 400 invalidPath for: " + badPath);
             assertEquals(400, ex.getHttpStatus(), badPath);
-            assertEquals(ScimPathSyntax.SCIM_TYPE_INVALID_PATH, ex.getScimType(), badPath);
+            assertEquals(ScimException.SCIM_TYPE_INVALID_PATH, ex.getScimType(), badPath);
         }
     }
 
@@ -122,7 +122,7 @@ class ScimPathSyntaxTest {
                     () -> ScimPathSyntax.parseValuePath(emptyFilterPath),
                     "Expected 400 invalidFilter for: " + emptyFilterPath);
             assertEquals(400, ex.getHttpStatus(), emptyFilterPath);
-            assertEquals(ScimPathSyntax.SCIM_TYPE_INVALID_FILTER, ex.getScimType(), emptyFilterPath);
+            assertEquals(ScimException.SCIM_TYPE_INVALID_FILTER, ex.getScimType(), emptyFilterPath);
         }
     }
 }

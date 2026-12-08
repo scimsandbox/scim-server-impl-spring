@@ -33,6 +33,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.mockito.ArgumentMatchers.any;
 
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -647,6 +648,6 @@ class ScimUserServiceTest {
         assertThat(error.getHttpStatus()).isEqualTo(400);
         assertThat(error.getScimType()).isEqualTo("invalidPath");
         assertThat(user.getTitle()).isEqualTo("Original Title");
-        org.mockito.Mockito.verify(userRepository, org.mockito.Mockito.never()).save(any());
+        verify(userRepository, never()).save(any());
     }
 }

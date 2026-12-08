@@ -26,8 +26,8 @@ import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import static de.palsoftware.scim.server.impl.scim.patch.ScimPathSyntax.SCIM_TYPE_INVALID_FILTER;
-import static de.palsoftware.scim.server.impl.scim.patch.ScimPathSyntax.SCIM_TYPE_INVALID_PATH;
+import static de.palsoftware.scim.server.impl.scim.error.ScimException.SCIM_TYPE_INVALID_FILTER;
+import static de.palsoftware.scim.server.impl.scim.error.ScimException.SCIM_TYPE_INVALID_PATH;
 
 @Service
 @Transactional(readOnly = true)
@@ -1127,7 +1127,7 @@ public class ScimGroupService {
     }
 
     private static ScimPathSyntax.ParsedValuePath validateAndParseGroupPath(String normPath, String rawPath) {
-        if (ScimPathSyntax.SIMPLE_ATTR_PATH.matcher(normPath).matches()) {
+        if (ScimPathSyntax.SIMPLE_ATTR_PATH_PATTERN.matcher(normPath).matches()) {
             return null;
         }
         ScimPathSyntax.ParsedValuePath parsed = ScimPathSyntax.parseValuePath(normPath);
@@ -1138,7 +1138,7 @@ public class ScimGroupService {
     }
 
     private static boolean isReadOnlyGroupPath(String normPath) {
-        if (!ScimPathSyntax.SIMPLE_ATTR_PATH.matcher(normPath).matches()) {
+        if (!ScimPathSyntax.SIMPLE_ATTR_PATH_PATTERN.matcher(normPath).matches()) {
             return false;
         }
         String lower = normPath.toLowerCase(Locale.ROOT);

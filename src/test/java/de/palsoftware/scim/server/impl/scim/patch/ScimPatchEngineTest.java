@@ -1,10 +1,12 @@
 package de.palsoftware.scim.server.impl.scim.patch;
 
 import de.palsoftware.scim.server.impl.scim.error.ScimException;
+import de.palsoftware.scim.server.impl.scim.mapper.ScimUserMapper;
 import de.palsoftware.scim.server.impl.model.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.util.*;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -1130,12 +1132,12 @@ class ScimPatchEngineTest {
 
     @Test
     void testFilteredRemoveSubAttribute_clearsOnlyTargetSubAttrAndPreservesElement() {
-        // Unknown sub-attribute fails even on an empty collection
+        // Unknown sub-attribute fails with 400 invalidPath even on an empty collection
         ScimException emptyUnknownEx = assertThrows(ScimException.class,
                 () -> ScimPatchEngine.applyPatchOperations(user, List.of(
                         Map.of("op", "remove", "path", "emails[type eq \"work\"].unknownSub"))));
         assertEquals(400, emptyUnknownEx.getHttpStatus());
-        assertEquals("noTarget", emptyUnknownEx.getScimType());
+        assertEquals("invalidPath", emptyUnknownEx.getScimType());
 
         ScimUserEmail workEmail = new ScimUserEmail();
         workEmail.setValue("work@example.com");
@@ -1249,29 +1251,28 @@ class ScimPatchEngineTest {
         assertEquals(2, user.getEmails().size());
         assertEquals("Home Email", homeEmail.getDisplay());
 
-        // Unknown address sub-attribute fails with 400 noTarget
+        // Unknown address sub-attribute fails with 400 invalidPath
         ScimException unknownAddrSubEx = assertThrows(ScimException.class,
                 () -> ScimPatchEngine.applyPatchOperations(user, List.of(
                         Map.of("op", "remove", "path", "addresses[type eq \"work\"].unknownSub"))));
         assertEquals(400, unknownAddrSubEx.getHttpStatus());
-        assertEquals("noTarget", unknownAddrSubEx.getScimType());
+        assertEquals("invalidPath", unknownAddrSubEx.getScimType());
 
-        // Removing .value leaves null value safely handled by deduplication and SCIM response mapping
+        // Removing .value on value-keyed collections drops the matching element cleanly while keeping non-matching elements
         ScimPatchEngine.applyPatchOperations(user, List.of(
                 Map.of("op", "remove", "path", "emails[type eq \"work\"].value")));
-        assertEquals(2, user.getEmails().size());
-        assertNull(workEmail.getValue());
-        assertEquals("work", workEmail.getType());
+        assertEquals(1, user.getEmails().size());
+        assertEquals("home@example.com", user.getEmails().get(0).getValue());
+        assertEquals("home", user.getEmails().get(0).getType());
+        assertEquals("Home Email", user.getEmails().get(0).getDisplay());
 
-        de.palsoftware.scim.server.impl.scim.mapper.ScimUserMapper.deduplicateAndNormalizeCollection(
-                user.getEmails(), true);
-        java.time.Instant now = java.time.Instant.now();
+        Instant now = Instant.now();
         user.setCreatedAt(now);
         user.setLastModified(now);
-        Map<String, Object> scimResponse = de.palsoftware.scim.server.impl.scim.mapper.ScimUserMapper.toScimResponse(
+        Map<String, Object> scimResponse = ScimUserMapper.toScimResponse(
                 user, "https://scim.example.com/scim/v2", List.of());
         assertNotNull(scimResponse.get("emails"));
-        assertEquals(2, ((List<?>) scimResponse.get("emails")).size());
+        assertEquals(1, ((List<?>) scimResponse.get("emails")).size());
     }
 
     @Test

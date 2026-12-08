@@ -22,6 +22,7 @@ import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 
 
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -838,7 +839,7 @@ class ScimGroupServiceTest {
         when(groupRepository.findByIdAndWorkspaceId(groupId, workspaceId)).thenReturn(Optional.of(group));
 
         for (String op : List.of("add", "replace")) {
-            for (String badKey : java.util.Arrays.asList(null, "", "   ")) {
+            for (String badKey : Arrays.asList(null, "", "   ")) {
                 Map<String, Object> valueMap = new HashMap<>();
                 valueMap.put(badKey, "x");
                 List<Map<String, Object>> ops = List.of(Map.of("op", op, "value", valueMap));
@@ -857,7 +858,7 @@ class ScimGroupServiceTest {
     }
 
     @Test
-    void patchGroup_pathlessValueMapAndFilteredMemberOperations_coverAllBranches() {
+    void patchGroup_unknownFilteredAttrOrMemberSubAttr_returns400InvalidPath() {
         ScimGroupMembership existingMember = new ScimGroupMembership();
         existingMember.setGroup(group);
         existingMember.setMemberValue(user.getId());
@@ -866,10 +867,7 @@ class ScimGroupServiceTest {
         group.getMembers().add(existingMember);
 
         when(groupRepository.findByIdAndWorkspaceId(groupId, workspaceId)).thenReturn(Optional.of(group));
-        when(userRepository.findByIdAndWorkspaceId(user.getId(), workspaceId)).thenReturn(Optional.of(user));
-        when(groupRepository.save(any(ScimGroup.class))).thenAnswer(inv -> inv.getArgument(0));
 
-        // 1. Unknown valuePath attribute and unknown member sub-attributes across add/replace/remove -> 400 invalidPath
         for (String op : List.of("add", "replace", "remove")) {
             Map<String, Object> unknownFilteredAttr = "remove".equals(op)
                     ? Map.of("op", op, "path", "otherAttr[value eq \"1\"]")
@@ -888,8 +886,12 @@ class ScimGroupServiceTest {
             assertThat(unknownSub.getHttpStatus()).isEqualTo(400);
             assertThat(unknownSub.getScimType()).isEqualTo("invalidPath");
         }
+    }
 
-        // 2. Pathless value maps: read-only, blank displayName, unknown key
+    @Test
+    void patchGroup_invalidPathlessValueMapOrDisplayName_returns400() {
+        when(groupRepository.findByIdAndWorkspaceId(groupId, workspaceId)).thenReturn(Optional.of(group));
+
         ScimException roMapEx = catchThrowableOfType(ScimException.class,
                 () -> service.patchGroup(workspaceId, groupId, List.of(
                         Map.of("op", "replace", "value", Map.of("meta.created", "2025-01-01T00:00:00Z"))), null));
@@ -916,8 +918,21 @@ class ScimGroupServiceTest {
                         Map.of("op", "add", "value", Map.of("unknownKey", "x"))), null));
         assertThat(unknownMapKeyEx).isNotNull();
         assertThat(unknownMapKeyEx.getScimType()).isEqualTo("invalidPath");
+    }
 
-        // 3. Valid pathless add + replace value maps (id/schemas/meta ignored, displayName/externalId/members applied)
+    @Test
+    void patchGroup_pathlessValueMapAddAndReplace_updatesAllowedAttributes() {
+        ScimGroupMembership existingMember = new ScimGroupMembership();
+        existingMember.setGroup(group);
+        existingMember.setMemberValue(user.getId());
+        existingMember.setMemberType("User");
+        existingMember.setDisplay("Member One");
+        group.getMembers().add(existingMember);
+
+        when(groupRepository.findByIdAndWorkspaceId(groupId, workspaceId)).thenReturn(Optional.of(group));
+        when(userRepository.findByIdAndWorkspaceId(user.getId(), workspaceId)).thenReturn(Optional.of(user));
+        when(groupRepository.save(any(ScimGroup.class))).thenAnswer(inv -> inv.getArgument(0));
+
         ScimGroup afterPathlessAdd = service.patchGroup(workspaceId, groupId, List.of(
                 Map.of("op", "add", "value", Map.of(
                         "id", "ignored",
@@ -937,13 +952,31 @@ class ScimGroupServiceTest {
                         "members", List.of(Map.of("value", user.getId().toString()))))), null);
         assertThat(afterPathlessReplace.getDisplayName()).isEqualTo("ReplacedGroupName");
         assertThat(afterPathlessReplace.getExternalId()).isEqualTo("ext-rep");
+    }
 
-        // 4. Filtered member remove without subAttr removes the matching member element
+    @Test
+    void patchGroup_filteredRemoveMemberWithoutSubAttr_removesMatchingMember() {
+        ScimGroupMembership existingMember = new ScimGroupMembership();
+        existingMember.setGroup(group);
+        existingMember.setMemberValue(user.getId());
+        existingMember.setMemberType("User");
+        existingMember.setDisplay("Member One");
+        group.getMembers().add(existingMember);
+
+        when(groupRepository.findByIdAndWorkspaceId(groupId, workspaceId)).thenReturn(Optional.of(group));
+        when(groupRepository.save(any(ScimGroup.class))).thenAnswer(inv -> inv.getArgument(0));
+
         ScimGroup afterFilteredRemove = service.patchGroup(workspaceId, groupId, List.of(
                 Map.of("op", "remove", "path", "members[value eq \"" + user.getId() + "\"]")), null);
         assertThat(afterFilteredRemove.getMembers()).isEmpty();
+    }
 
-        // 5. Pathless add variants: single-member envelope (value / $ref), list value, and invalid scalar value
+    @Test
+    void patchGroup_pathlessAddMemberEnvelopesAndMixedValueMaps_behaveAsExpected() {
+        when(groupRepository.findByIdAndWorkspaceId(groupId, workspaceId)).thenReturn(Optional.of(group));
+        when(userRepository.findByIdAndWorkspaceId(user.getId(), workspaceId)).thenReturn(Optional.of(user));
+        when(groupRepository.save(any(ScimGroup.class))).thenAnswer(inv -> inv.getArgument(0));
+
         ScimGroup afterSingleValAdd = service.patchGroup(workspaceId, groupId, List.of(
                 Map.of("op", "add", "value", Map.of("value", user.getId().toString()))), null);
         assertThat(afterSingleValAdd.getMembers()).hasSize(1);

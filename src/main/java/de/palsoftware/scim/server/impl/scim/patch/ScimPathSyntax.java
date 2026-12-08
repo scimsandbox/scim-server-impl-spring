@@ -4,14 +4,14 @@ import de.palsoftware.scim.server.impl.scim.error.ScimException;
 
 import java.util.regex.Pattern;
 
+import static de.palsoftware.scim.server.impl.scim.error.ScimException.SCIM_TYPE_INVALID_FILTER;
+import static de.palsoftware.scim.server.impl.scim.error.ScimException.SCIM_TYPE_INVALID_PATH;
+
 /**
  * Shared RFC 7644 §3.4.2.2 / §3.5.2 Figure 7 SCIM PATCH path syntax validation
  * and quote-aware valuePath parsing.
  */
 public final class ScimPathSyntax {
-
-    public static final String SCIM_TYPE_INVALID_PATH = "invalidPath";
-    public static final String SCIM_TYPE_INVALID_FILTER = "invalidFilter";
 
     private static final String INVALID_PATH_MSG_PREFIX = "Invalid SCIM PATCH path syntax: ";
 
@@ -23,7 +23,7 @@ public final class ScimPathSyntax {
 
     public static final Pattern ATTR_NAME_PATTERN = Pattern.compile("^" + ATTR_NAME_REGEX + "$");
     public static final Pattern SUB_ATTR_PATTERN = Pattern.compile("^" + SUB_ATTR_REGEX + "$");
-    public static final Pattern SIMPLE_ATTR_PATH = Pattern.compile(
+    public static final Pattern SIMPLE_ATTR_PATH_PATTERN = Pattern.compile(
             "^" + ATTR_NAME_REGEX + "(?:\\." + SUB_ATTR_REGEX + ")?$");
 
     private ScimPathSyntax() {
