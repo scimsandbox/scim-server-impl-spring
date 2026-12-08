@@ -36,6 +36,10 @@ public class ScimGroupService {
     private static final String RESOURCE_TYPE_GROUP = "Group";
     private static final String RESOURCE_TYPE_USER = "User";
     private static final String GROUP_SCHEMA_PREFIX = "urn:ietf:params:scim:schemas:core:2.0:group:";
+    private static final Pattern SIMPLE_GROUP_ATTR_PATH = Pattern.compile(
+            "^[A-Za-z][A-Za-z0-9_$-]*(?:\\.[A-Za-z$][A-Za-z0-9_$-]*)?$");
+    private static final Pattern GROUP_SUB_ATTR = Pattern.compile(
+            "^\\.([A-Za-z$][A-Za-z0-9_$-]*)$");
     private static final Pattern MEMBER_EQ_FILTER = Pattern.compile(
             "^\\s*(value|type|display|\\$ref)\\s+eq\\s+\"([^\"]*)\"\\s*$",
             Pattern.CASE_INSENSITIVE);
@@ -469,28 +473,25 @@ public class ScimGroupService {
             if (closeIdx < 0) {
                 throw new ScimException(400, "invalidPath", "Unclosed bracket in path: " + rawPath);
             }
-            String remainder = normPath.substring(closeIdx + 1).trim();
-            if (!remainder.isEmpty()) {
-                if (remainder.startsWith(".")) {
-                    String sub = remainder.substring(1).toLowerCase(Locale.ROOT);
-                    if ("value".equals(sub) || "type".equals(sub) || "$ref".equals(sub)) {
-                        throw new ScimException(400, "mutability", "Member sub-attribute '" + sub + "' cannot be removed");
-                    }
-                    if ("display".equals(sub)) {
-                        String filterExpr = normPath.substring(8, closeIdx);
-                        for (ScimGroupMembership member : group.getMembers()) {
-                            if (matchesMemberFilter(member, filterExpr, rawPath)) {
-                                member.setDisplay(null);
-                            }
-                        }
-                        return;
-                    }
-                }
-                throw new ScimException(400, "invalidPath", "Invalid member path: " + rawPath);
-            }
+            String subAttr = extractFilteredMemberSubAttr(normPath, closeIdx, rawPath);
             String filterExpr = normPath.substring(8, closeIdx);
             // Validate syntax even when members list is empty
             validateMemberFilterSyntax(filterExpr, rawPath);
+            if (subAttr != null) {
+                String sub = subAttr.toLowerCase(Locale.ROOT);
+                if ("value".equals(sub) || "type".equals(sub) || "$ref".equals(sub)) {
+                    throw new ScimException(400, "mutability", "Member sub-attribute '" + sub + "' cannot be removed");
+                }
+                if ("display".equals(sub)) {
+                    for (ScimGroupMembership member : group.getMembers()) {
+                        if (matchesMemberFilter(member, filterExpr, rawPath)) {
+                            member.setDisplay(null);
+                        }
+                    }
+                    return;
+                }
+                throw new ScimException(400, "invalidPath", "Invalid member path: " + rawPath);
+            }
             group.getMembers().removeIf(member -> matchesMemberFilter(member, filterExpr, rawPath));
             return;
         }
@@ -506,10 +507,9 @@ public class ScimGroupService {
         if (closeIdx < 0) {
             throw new ScimException(400, "invalidPath", "Unclosed bracket in path: " + rawPath);
         }
+        String subAttr = extractFilteredMemberSubAttr(normPath, closeIdx, rawPath);
         String filterExpr = normPath.substring(8, closeIdx);
         validateMemberFilterSyntax(filterExpr, rawPath);
-        String remainder = normPath.substring(closeIdx + 1).trim();
-        String subAttr = remainder.startsWith(".") ? remainder.substring(1).trim() : (remainder.isEmpty() ? null : remainder);
 
         List<ScimGroupMembership> matched = new ArrayList<>();
         for (ScimGroupMembership m : group.getMembers()) {
@@ -607,10 +607,9 @@ public class ScimGroupService {
         if (closeIdx < 0) {
             throw new ScimException(400, "invalidPath", "Unclosed bracket in path: " + rawPath);
         }
+        String subAttr = extractFilteredMemberSubAttr(normPath, closeIdx, rawPath);
         String filterExpr = normPath.substring(8, closeIdx);
         validateMemberFilterSyntax(filterExpr, rawPath);
-        String remainder = normPath.substring(closeIdx + 1).trim();
-        String subAttr = remainder.startsWith(".") ? remainder.substring(1).trim() : (remainder.isEmpty() ? null : remainder);
 
         List<ScimGroupMembership> matched = new ArrayList<>();
         for (ScimGroupMembership m : group.getMembers()) {
@@ -1145,12 +1144,30 @@ public class ScimGroupService {
         String trimmed = rawPath.trim();
         if (trimmed.toLowerCase(Locale.ROOT).startsWith(GROUP_SCHEMA_PREFIX)) {
             String stripped = trimmed.substring(GROUP_SCHEMA_PREFIX.length());
-            return stripped.isBlank() ? null : stripped;
+            if (stripped.isBlank()) {
+                throw new ScimException(400, "invalidPath", "Empty attribute name after schema prefix: " + rawPath);
+            }
+            return stripped;
         }
         return trimmed;
     }
 
+    private static String extractFilteredMemberSubAttr(String normPath, int closeIdx, String rawPath) {
+        String remainder = normPath.substring(closeIdx + 1);
+        if (remainder.isEmpty()) {
+            return null;
+        }
+        Matcher subMatcher = GROUP_SUB_ATTR.matcher(remainder);
+        if (!subMatcher.matches()) {
+            throw new ScimException(400, "invalidPath", "Invalid member path: " + rawPath);
+        }
+        return subMatcher.group(1);
+    }
+
     private static boolean isReadOnlyGroupPath(String normPath) {
+        if (!SIMPLE_GROUP_ATTR_PATH.matcher(normPath).matches()) {
+            return false;
+        }
         String lower = normPath.toLowerCase(Locale.ROOT);
         return "id".equals(lower)
                 || "schemas".equals(lower)

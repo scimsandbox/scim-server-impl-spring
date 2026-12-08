@@ -35,6 +35,17 @@ public class ScimPatchEngine {
 
     private static final String ENTERPRISE_PREFIX = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User";
     private static final String CORE_USER_PREFIX = "urn:ietf:params:scim:schemas:core:2.0:User:";
+    private static final String SCIM_TYPE_INVALID_PATH = "invalidPath";
+
+    // RFC 7644 §3.5.2 Figure 7 PATH ABNF (allowing leading '$' on subAttr for '$ref')
+    private static final Pattern SIMPLE_ATTR_PATH = Pattern.compile(
+            "^[A-Za-z][A-Za-z0-9_$-]*(?:\\.[A-Za-z$][A-Za-z0-9_$-]*)?$");
+    // Pattern: attrName[filterExpr].subAttr
+    private static final Pattern FILTERED_PATH = Pattern.compile(
+            "^([A-Za-z][A-Za-z0-9_$-]*)\\[(.+)](?:\\.([A-Za-z$][A-Za-z0-9_$-]*))?$");
+    // Empty filter brackets: attrName[][.subAttr]
+    private static final Pattern EMPTY_FILTER_PATH = Pattern.compile(
+            "^[A-Za-z][A-Za-z0-9_$-]*\\[\\s*](?:\\.[A-Za-z$][A-Za-z0-9_$-]*)?$");
 
     private static String stripPathPrefix(String path) {
         if (path == null) {
@@ -42,13 +53,42 @@ public class ScimPatchEngine {
         }
         String trimmed = path.trim();
         if (trimmed.regionMatches(true, 0, CORE_USER_PREFIX, 0, CORE_USER_PREFIX.length())) {
-            return trimmed.substring(CORE_USER_PREFIX.length());
+            String stripped = trimmed.substring(CORE_USER_PREFIX.length());
+            if (stripped.isEmpty()) {
+                throw new ScimException(400, SCIM_TYPE_INVALID_PATH, "Empty attribute name after schema prefix: " + path);
+            }
+            return stripped;
         }
         return trimmed;
     }
 
-    // Pattern: attrName[filterExpr].subAttr
-    private static final Pattern FILTERED_PATH = Pattern.compile("^(\\w+)\\[(.+)](?:\\.([\\w$]+))?$");
+    private static String extractValidatedEnterpriseAttr(String path) {
+        String entAttr = path.substring(ENTERPRISE_PREFIX.length() + 1);
+        if (!SIMPLE_ATTR_PATH.matcher(entAttr).matches()) {
+            throw new ScimException(400, SCIM_TYPE_INVALID_PATH, "Invalid enterprise attribute path: " + path);
+        }
+        return entAttr;
+    }
+
+    private static void validatePathSyntax(String path) {
+        if (ScimUserMapper.isCoreUserSchemaKey(path) || path.equalsIgnoreCase(ENTERPRISE_PREFIX)) {
+            return;
+        }
+        if (hasEnterprisePrefix(path)) {
+            extractValidatedEnterpriseAttr(path);
+            return;
+        }
+        if (SIMPLE_ATTR_PATH.matcher(path).matches()) {
+            return;
+        }
+        if (EMPTY_FILTER_PATH.matcher(path).matches()) {
+            throw new ScimException(400, "invalidFilter", "Empty filter expression in PATCH path: " + path);
+        }
+        if (FILTERED_PATH.matcher(path).matches()) {
+            return;
+        }
+        throw new ScimException(400, SCIM_TYPE_INVALID_PATH, "Invalid SCIM PATCH path syntax: " + path);
+    }
 
     // Multi-valued attribute keys
     private static final String KEY_VALUE = "value";
@@ -94,34 +134,41 @@ public class ScimPatchEngine {
         }
 
         for (Map<String, Object> op : operations) {
-            if (op == null) {
-                throw new ScimException(400, "invalidSyntax", "PATCH operation must be an object");
-            }
-            Object rawOp = op.get("op");
-            if (!(rawOp instanceof String opStr) || opStr.isBlank()) {
-                throw new ScimException(400, "invalidValue", "PATCH operation must include a string 'op' field");
-            }
-            String opType = opStr.trim().toLowerCase(Locale.ROOT);
+            applySingleOperation(user, op);
+        }
+    }
 
-            Object rawPath = op.get("path");
-            if (rawPath != null && !(rawPath instanceof String)) {
-                throw new ScimException(400, "invalidSyntax", "PATCH operation 'path' must be a string");
-            }
-            String path = stripPathPrefix((String) rawPath);
-            Object value = op.get(KEY_VALUE);
+    private static void applySingleOperation(ScimUser user, Map<String, Object> op) {
+        if (op == null) {
+            throw new ScimException(400, "invalidSyntax", "PATCH operation must be an object");
+        }
+        Object rawOp = op.get("op");
+        if (!(rawOp instanceof String opStr) || opStr.isBlank()) {
+            throw new ScimException(400, "invalidValue", "PATCH operation must include a string 'op' field");
+        }
+        String opType = opStr.trim().toLowerCase(Locale.ROOT);
 
+        Object rawPath = op.get("path");
+        if (rawPath != null && !(rawPath instanceof String)) {
+            throw new ScimException(400, "invalidSyntax", "PATCH operation 'path' must be a string");
+        }
+        String path = stripPathPrefix((String) rawPath);
+        Object value = op.get(KEY_VALUE);
+
+        if (path != null && !path.isEmpty()) {
+            validatePathSyntax(path);
             // Validate read-only attributes case-insensitively
-            if (path != null && !path.isEmpty() && isReadOnlyPath(path)) {
+            if (isReadOnlyPath(path)) {
                 throw new ScimException(400, "mutability",
                         "Attribute '" + path + "' is readOnly and cannot be modified");
             }
+        }
 
-            switch (opType) {
-                case "add" -> applyAdd(user, path, value);
-                case "replace" -> applyReplace(user, path, value);
-                case "remove" -> applyRemove(user, path);
-                default -> throw new ScimException(400, "invalidSyntax", "Unknown PATCH operation: " + opType);
-            }
+        switch (opType) {
+            case "add" -> applyAdd(user, path, value);
+            case "replace" -> applyReplace(user, path, value);
+            case "remove" -> applyRemove(user, path);
+            default -> throw new ScimException(400, "invalidSyntax", "Unknown PATCH operation: " + opType);
         }
     }
 
@@ -147,7 +194,6 @@ public class ScimPatchEngine {
             applyFilteredAdd(user, m.group(1), m.group(2), m.group(3), value);
             return;
         }
-        validateUnmatchedBrackets(path);
 
         // Handle core User URN whole-schema object & enterprise extension paths
         if (ScimUserMapper.isCoreUserSchemaKey(path)) {
@@ -208,7 +254,6 @@ public class ScimPatchEngine {
             applyFilteredReplace(user, m.group(1), m.group(2), m.group(3), value);
             return;
         }
-        validateUnmatchedBrackets(path);
 
         // Core User URN whole-schema object & Enterprise extension
         if (ScimUserMapper.isCoreUserSchemaKey(path)) {
@@ -269,7 +314,6 @@ public class ScimPatchEngine {
             applyFilteredRemove(user, m.group(1), m.group(2));
             return;
         }
-        validateUnmatchedBrackets(path);
 
         // Enterprise extension
         if (path.equalsIgnoreCase(ENTERPRISE_PREFIX)) {
@@ -304,19 +348,7 @@ public class ScimPatchEngine {
         applyFilteredReplace(user, attr, filter, subAttr, value);
     }
 
-    private static void validateUnmatchedBrackets(String path) {
-        if (path.indexOf('[') >= 0 || path.indexOf(']') >= 0) {
-            if (path.contains("[]")) {
-                throw new ScimException(400, "invalidFilter", "Empty filter expression in PATCH path: " + path);
-            }
-            throw new ScimException(400, "invalidPath", "Malformed valuePath in PATCH path: " + path);
-        }
-    }
-
     private static FilterNode parsePatchValueFilter(String canonical, String filter) {
-        if (filter == null || filter.isBlank()) {
-            throw new ScimException(400, "invalidFilter", "Empty filter expression in PATCH path");
-        }
         FilterNode ast;
         try {
             ast = ScimFilterParser.parseAst(canonical + "[" + filter + "]", true);
@@ -731,7 +763,6 @@ public class ScimPatchEngine {
         applyValueMapInternal(user, valueMap, true);
     }
 
-    @SuppressWarnings("unchecked")
     private static void applyValueMapInternal(ScimUser user, Map<String, Object> valueMap, boolean topLevel) {
         if (topLevel) {
             ScimUserMapper.applyPasswordFromScimInput(user, valueMap);
@@ -741,42 +772,7 @@ public class ScimPatchEngine {
         Map<String, Object> dottedEnterpriseAttrs = new LinkedHashMap<>();
 
         for (Map.Entry<String, Object> entry : valueMap.entrySet()) {
-            String rawKey = entry.getKey();
-            Object val = entry.getValue();
-            if (rawKey != null && topLevel && ScimUserMapper.isCoreUserSchemaKey(rawKey.trim())) {
-                if (!(val instanceof Map<?, ?> nestedCoreMap)) {
-                    throw new ScimException(400, "invalidValue", "Core User schema extension must be a complex object");
-                }
-                applyValueMapInternal(user, (Map<String, Object>) nestedCoreMap, false);
-                continue;
-            }
-            String key = stripPathPrefix(rawKey);
-            if (key != null && ScimUserMapper.isAsciiPasswordKey(key)) {
-                continue;
-            }
-            String keyLower = key.toLowerCase(Locale.ROOT);
-
-            // Ignore echoed readOnly/schema metadata in pathless add/replace; reject groups modification
-            if ("id".equals(keyLower) || "schemas".equals(keyLower) || "meta".equals(keyLower)) {
-                continue;
-            }
-            if ("groups".equals(keyLower)) {
-                throw new ScimException(400, "mutability", "Attribute 'groups' is readOnly and cannot be modified");
-            }
-
-            if (key.equalsIgnoreCase(ENTERPRISE_PREFIX)) {
-                setWholeEnterpriseExtension(user, val);
-            } else if (hasEnterprisePrefix(key)) {
-                String entAttr = key.substring(ENTERPRISE_PREFIX.length() + 1);
-                dottedEnterpriseAttrs.put(entAttr, val);
-            } else if (key.contains(".")) {
-                if (isReadOnlyPath(key)) {
-                    throw new ScimException(400, "mutability", "Attribute '" + key + "' is readOnly and cannot be modified");
-                }
-                setSubAttribute(user, key, val);
-            } else {
-                normalized.put(key, val);
-            }
+            processValueMapEntry(user, entry.getKey(), entry.getValue(), topLevel, normalized, dottedEnterpriseAttrs);
         }
 
         if (!dottedEnterpriseAttrs.isEmpty()) {
@@ -786,6 +782,57 @@ public class ScimPatchEngine {
         if (!normalized.isEmpty()) {
             ScimUserMapper.applyFromScimInput(user, normalized);
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void processValueMapEntry(ScimUser user, String rawKey, Object val, boolean topLevel,
+                                             Map<String, Object> normalized,
+                                             Map<String, Object> dottedEnterpriseAttrs) {
+        if (rawKey != null && topLevel && ScimUserMapper.isCoreUserSchemaKey(rawKey.trim())) {
+            if (!(val instanceof Map<?, ?> nestedCoreMap)) {
+                throw new ScimException(400, "invalidValue", "Core User schema extension must be a complex object");
+            }
+            applyValueMapInternal(user, (Map<String, Object>) nestedCoreMap, false);
+            return;
+        }
+        String key = stripPathPrefix(rawKey);
+        if (key == null || key.isEmpty()) {
+            throw new ScimException(400, SCIM_TYPE_INVALID_PATH, "PATCH value map attribute key must not be empty");
+        }
+        String keyLower = key.toLowerCase(Locale.ROOT);
+        if (ScimUserMapper.isAsciiPasswordKey(key) || isIgnoredMetadataKey(keyLower)) {
+            return;
+        }
+        if ("groups".equals(keyLower)) {
+            throw new ScimException(400, "mutability", "Attribute 'groups' is readOnly and cannot be modified");
+        }
+        if (key.equalsIgnoreCase(ENTERPRISE_PREFIX)) {
+            setWholeEnterpriseExtension(user, val);
+            return;
+        }
+        if (hasEnterprisePrefix(key)) {
+            dottedEnterpriseAttrs.put(extractValidatedEnterpriseAttr(key), val);
+            return;
+        }
+        if (!SIMPLE_ATTR_PATH.matcher(key).matches()) {
+            throw new ScimException(400, SCIM_TYPE_INVALID_PATH, "Invalid SCIM attribute path in value map: " + key);
+        }
+        if (key.contains(".")) {
+            applyDottedValueMapKey(user, key, val);
+            return;
+        }
+        normalized.put(key, val);
+    }
+
+    private static boolean isIgnoredMetadataKey(String keyLower) {
+        return "id".equals(keyLower) || "schemas".equals(keyLower) || "meta".equals(keyLower);
+    }
+
+    private static void applyDottedValueMapKey(ScimUser user, String key, Object val) {
+        if (isReadOnlyPath(key)) {
+            throw new ScimException(400, "mutability", "Attribute '" + key + "' is readOnly and cannot be modified");
+        }
+        setSubAttribute(user, key, val);
     }
 
     @SuppressWarnings("unchecked")
