@@ -12,6 +12,7 @@ import de.palsoftware.scim.server.impl.scim.error.ScimException;
 import de.palsoftware.scim.server.impl.scim.filter.ScimFilterEvaluator;
 import de.palsoftware.scim.server.impl.scim.filter.ScimFilterParser;
 import de.palsoftware.scim.server.impl.scim.pagination.OffsetBasedPageRequest;
+import de.palsoftware.scim.server.impl.scim.patch.ScimPathSyntax;
 import de.palsoftware.scim.server.impl.scim.validation.ScimCanonicalizer;
 import org.hibernate.Hibernate;
 import org.springframework.data.domain.Page;
@@ -25,6 +26,9 @@ import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import static de.palsoftware.scim.server.impl.scim.error.ScimException.SCIM_TYPE_INVALID_FILTER;
+import static de.palsoftware.scim.server.impl.scim.error.ScimException.SCIM_TYPE_INVALID_PATH;
+
 @Service
 @Transactional(readOnly = true)
 public class ScimGroupService {
@@ -36,6 +40,7 @@ public class ScimGroupService {
     private static final String RESOURCE_TYPE_GROUP = "Group";
     private static final String RESOURCE_TYPE_USER = "User";
     private static final String GROUP_SCHEMA_PREFIX = "urn:ietf:params:scim:schemas:core:2.0:group:";
+    private static final String UNKNOWN_GROUP_ATTR_PATH_MSG = "Unknown Group attribute path: ";
     private static final Pattern MEMBER_EQ_FILTER = Pattern.compile(
             "^\\s*(value|type|display|\\$ref)\\s+eq\\s+\"([^\"]*)\"\\s*$",
             Pattern.CASE_INSENSITIVE);
@@ -330,8 +335,12 @@ public class ScimGroupService {
         String normPath = normalizeGroupPath(rawPath);
         Object value = op.get(KEY_VALUE);
 
-        if (normPath != null && isReadOnlyGroupPath(normPath)) {
-            throw new ScimException(400, "mutability", "Attribute '" + rawPath + "' is readOnly and cannot be modified");
+        ScimPathSyntax.ParsedValuePath valuePath = null;
+        if (normPath != null) {
+            valuePath = validateAndParseGroupPath(normPath, rawPath);
+            if (isReadOnlyGroupPath(normPath)) {
+                throw new ScimException(400, "mutability", "Attribute '" + rawPath + "' is readOnly and cannot be modified");
+            }
         }
 
         switch (opType) {
@@ -339,74 +348,77 @@ public class ScimGroupService {
                 if (!op.containsKey(KEY_VALUE) || value == null) {
                     throw new ScimException(400, "invalidValue", "PATCH 'add' operation must contain a 'value' member");
                 }
-                applyAddOperation(group, workspaceId, normPath, rawPath, value);
+                applyAddOperation(group, workspaceId, normPath, valuePath, rawPath, value);
             }
             case "replace" -> {
                 if (!op.containsKey(KEY_VALUE)) {
                     throw new ScimException(400, "invalidValue", "PATCH 'replace' operation must contain a 'value' member");
                 }
-                applyReplaceOperation(group, workspaceId, normPath, rawPath, value);
+                applyReplaceOperation(group, workspaceId, normPath, valuePath, rawPath, value);
             }
-            case "remove" -> applyRemoveOperation(group, normPath, rawPath, value);
+            case "remove" -> applyRemoveOperation(group, normPath, valuePath, rawPath, value);
             default -> throw new ScimException(400, "invalidValue", "Unsupported PATCH op: " + opType);
         }
     }
 
-    @SuppressWarnings("unchecked")
-    private void applyAddOperation(ScimGroup group, UUID workspaceId, String normPath, String rawPath, Object value) {
+    private void applyAddOperation(ScimGroup group, UUID workspaceId, String normPath,
+            ScimPathSyntax.ParsedValuePath valuePath, String rawPath, Object value) {
         if (normPath == null) {
-            if (value instanceof Map<?, ?> rawMap) {
-                Map<String, Object> valueMap = (Map<String, Object>) rawMap;
-                // Legacy single-member envelope support vs RFC 7644 §3.5.2.1 resource attribute map
-                if ((valueMap.containsKey(KEY_VALUE) || valueMap.containsKey("$ref"))
-                        && !valueMap.containsKey(KEY_DISPLAY_NAME)
-                        && !valueMap.containsKey(KEY_EXTERNAL_ID)
-                        && !valueMap.containsKey(KEY_MEMBERS)) {
-                    addMissingMembers(group, workspaceId, List.of(valueMap));
-                    return;
-                }
-                applyAddValueMap(group, workspaceId, valueMap);
-                return;
-            }
-            if (value instanceof List<?>) {
-                addMissingMembers(group, workspaceId, extractMembersPayload(value, true, "Invalid value for members add"));
-                return;
-            }
-            throw new ScimException(400, "invalidValue", "PATCH 'add' without path requires a complex object value");
+            applyPathlessAdd(group, workspaceId, value);
+            return;
         }
         if (KEY_MEMBERS.equalsIgnoreCase(normPath)) {
             addMissingMembers(group, workspaceId, extractMembersPayload(value, true, "Invalid value for members add"));
             return;
         }
         if (KEY_DISPLAY_NAME.equalsIgnoreCase(normPath)) {
-            String displayName = ScimCanonicalizer.requireNullableString(value, KEY_DISPLAY_NAME);
-            if (displayName == null || displayName.isBlank()) {
-                throw new ScimException(400, "invalidValue", KEY_DISPLAY_NAME + " is required");
-            }
-            updateDisplayName(group, workspaceId, displayName);
+            setRequiredDisplayName(group, workspaceId, value);
             return;
         }
         if (KEY_EXTERNAL_ID.equalsIgnoreCase(normPath)) {
             group.setExternalId(ScimCanonicalizer.requireNullableString(value, KEY_EXTERNAL_ID));
             return;
         }
-        if (normPath.toLowerCase(Locale.ROOT).startsWith("members[")) {
-            applyFilteredMemberAdd(group, workspaceId, normPath, rawPath, value);
+        if (valuePath != null && KEY_MEMBERS.equalsIgnoreCase(valuePath.attr())) {
+            applyFilteredMemberAdd(group, workspaceId, valuePath, rawPath, value);
             return;
         }
         if (isImmutableMemberSubPath(normPath)) {
             throw new ScimException(400, "mutability", "Attribute '" + rawPath + "' is immutable and cannot be modified");
         }
-        throw new ScimException(400, "invalidPath", "Unknown Group attribute path: " + rawPath);
+        throw new ScimException(400, SCIM_TYPE_INVALID_PATH, UNKNOWN_GROUP_ATTR_PATH_MSG + rawPath);
     }
 
     @SuppressWarnings("unchecked")
-    private void applyReplaceOperation(ScimGroup group, UUID workspaceId, String normPath, String rawPath, Object value) {
+    private void applyPathlessAdd(ScimGroup group, UUID workspaceId, Object value) {
+        if (value instanceof Map<?, ?> rawMap) {
+            Map<String, Object> valueMap = (Map<String, Object>) rawMap;
+            // Legacy single-member envelope support vs RFC 7644 §3.5.2.1 resource attribute map
+            if ((valueMap.containsKey(KEY_VALUE) || valueMap.containsKey("$ref"))
+                    && !valueMap.containsKey(KEY_DISPLAY_NAME)
+                    && !valueMap.containsKey(KEY_EXTERNAL_ID)
+                    && !valueMap.containsKey(KEY_MEMBERS)) {
+                addMissingMembers(group, workspaceId, List.of(valueMap));
+                return;
+            }
+            applyGroupValueMap(group, workspaceId, valueMap, false);
+            return;
+        }
+        if (value instanceof List<?>) {
+            addMissingMembers(group, workspaceId, extractMembersPayload(value, true, "Invalid value for members add"));
+            return;
+        }
+        throw new ScimException(400, "invalidValue", "PATCH 'add' without path requires a complex object value");
+    }
+
+    @SuppressWarnings("unchecked")
+    private void applyReplaceOperation(ScimGroup group, UUID workspaceId, String normPath,
+            ScimPathSyntax.ParsedValuePath valuePath, String rawPath, Object value) {
         if (normPath == null) {
             if (!(value instanceof Map<?, ?> rawMap)) {
                 throw new ScimException(400, "invalidValue", "PATCH 'replace' without path requires a complex object value");
             }
-            applyReplaceValueMap(group, workspaceId, (Map<String, Object>) rawMap);
+            applyGroupValueMap(group, workspaceId, (Map<String, Object>) rawMap, true);
             return;
         }
         if (KEY_MEMBERS.equalsIgnoreCase(normPath)) {
@@ -418,28 +430,25 @@ public class ScimGroupService {
             return;
         }
         if (KEY_DISPLAY_NAME.equalsIgnoreCase(normPath)) {
-            String displayName = ScimCanonicalizer.requireNullableString(value, KEY_DISPLAY_NAME);
-            if (displayName == null || displayName.isBlank()) {
-                throw new ScimException(400, "invalidValue", KEY_DISPLAY_NAME + " is required");
-            }
-            updateDisplayName(group, workspaceId, displayName);
+            setRequiredDisplayName(group, workspaceId, value);
             return;
         }
         if (KEY_EXTERNAL_ID.equalsIgnoreCase(normPath)) {
             group.setExternalId(ScimCanonicalizer.requireNullableString(value, KEY_EXTERNAL_ID));
             return;
         }
-        if (normPath.toLowerCase(Locale.ROOT).startsWith("members[")) {
-            applyFilteredMemberReplace(group, normPath, rawPath, value);
+        if (valuePath != null && KEY_MEMBERS.equalsIgnoreCase(valuePath.attr())) {
+            applyFilteredMemberReplace(group, valuePath, rawPath, value);
             return;
         }
         if (isImmutableMemberSubPath(normPath)) {
             throw new ScimException(400, "mutability", "Attribute '" + rawPath + "' is immutable and cannot be modified");
         }
-        throw new ScimException(400, "invalidPath", "Unknown Group attribute path: " + rawPath);
+        throw new ScimException(400, SCIM_TYPE_INVALID_PATH, UNKNOWN_GROUP_ATTR_PATH_MSG + rawPath);
     }
 
-    private void applyRemoveOperation(ScimGroup group, String normPath, String rawPath, Object value) {
+    private void applyRemoveOperation(ScimGroup group, String normPath,
+            ScimPathSyntax.ParsedValuePath valuePath, String rawPath, Object value) {
         if (normPath == null) {
             throw new ScimException(400, "noTarget", "PATCH 'remove' operation requires a 'path'");
         }
@@ -464,52 +473,45 @@ public class ScimGroupService {
             }
             return;
         }
-        if (normPath.toLowerCase(Locale.ROOT).startsWith("members[")) {
-            int closeIdx = findClosingBracketOutsideQuotes(normPath, 7);
-            if (closeIdx < 0) {
-                throw new ScimException(400, "invalidPath", "Unclosed bracket in path: " + rawPath);
-            }
-            String remainder = normPath.substring(closeIdx + 1).trim();
-            if (!remainder.isEmpty()) {
-                if (remainder.startsWith(".")) {
-                    String sub = remainder.substring(1).toLowerCase(Locale.ROOT);
-                    if ("value".equals(sub) || "type".equals(sub) || "$ref".equals(sub)) {
-                        throw new ScimException(400, "mutability", "Member sub-attribute '" + sub + "' cannot be removed");
-                    }
-                    if ("display".equals(sub)) {
-                        String filterExpr = normPath.substring(8, closeIdx);
-                        for (ScimGroupMembership member : group.getMembers()) {
-                            if (matchesMemberFilter(member, filterExpr, rawPath)) {
-                                member.setDisplay(null);
-                            }
-                        }
-                        return;
-                    }
-                }
-                throw new ScimException(400, "invalidPath", "Invalid member path: " + rawPath);
-            }
-            String filterExpr = normPath.substring(8, closeIdx);
-            // Validate syntax even when members list is empty
-            validateMemberFilterSyntax(filterExpr, rawPath);
-            group.getMembers().removeIf(member -> matchesMemberFilter(member, filterExpr, rawPath));
+        if (valuePath != null && KEY_MEMBERS.equalsIgnoreCase(valuePath.attr())) {
+            applyFilteredMemberRemove(group, valuePath, rawPath);
             return;
         }
         if (isImmutableMemberSubPath(normPath)) {
             throw new ScimException(400, "mutability", "Attribute '" + rawPath + "' is immutable and cannot be removed");
         }
-        throw new ScimException(400, "invalidPath", "Unknown Group attribute path: " + rawPath);
+        throw new ScimException(400, SCIM_TYPE_INVALID_PATH, UNKNOWN_GROUP_ATTR_PATH_MSG + rawPath);
+    }
+
+    private void applyFilteredMemberRemove(ScimGroup group, ScimPathSyntax.ParsedValuePath valuePath, String rawPath) {
+        String subAttr = valuePath.subAttr();
+        String filterExpr = valuePath.filter();
+        // Validate syntax even when members list is empty
+        validateMemberFilterSyntax(filterExpr, rawPath);
+        if (subAttr != null) {
+            String sub = subAttr.toLowerCase(Locale.ROOT);
+            if ("value".equals(sub) || "type".equals(sub) || "$ref".equals(sub)) {
+                throw new ScimException(400, "mutability", "Member sub-attribute '" + sub + "' cannot be removed");
+            }
+            if ("display".equals(sub)) {
+                for (ScimGroupMembership member : group.getMembers()) {
+                    if (matchesMemberFilter(member, filterExpr, rawPath)) {
+                        member.setDisplay(null);
+                    }
+                }
+                return;
+            }
+            throw new ScimException(400, SCIM_TYPE_INVALID_PATH, "Invalid member path: " + rawPath);
+        }
+        group.getMembers().removeIf(member -> matchesMemberFilter(member, filterExpr, rawPath));
     }
 
     @SuppressWarnings("unchecked")
-    private void applyFilteredMemberAdd(ScimGroup group, UUID workspaceId, String normPath, String rawPath, Object value) {
-        int closeIdx = findClosingBracketOutsideQuotes(normPath, 7);
-        if (closeIdx < 0) {
-            throw new ScimException(400, "invalidPath", "Unclosed bracket in path: " + rawPath);
-        }
-        String filterExpr = normPath.substring(8, closeIdx);
+    private void applyFilteredMemberAdd(ScimGroup group, UUID workspaceId,
+            ScimPathSyntax.ParsedValuePath valuePath, String rawPath, Object value) {
+        String subAttr = valuePath.subAttr();
+        String filterExpr = valuePath.filter();
         validateMemberFilterSyntax(filterExpr, rawPath);
-        String remainder = normPath.substring(closeIdx + 1).trim();
-        String subAttr = remainder.startsWith(".") ? remainder.substring(1).trim() : (remainder.isEmpty() ? null : remainder);
 
         List<ScimGroupMembership> matched = new ArrayList<>();
         for (ScimGroupMembership m : group.getMembers()) {
@@ -568,7 +570,7 @@ public class ScimGroupService {
                 }
                 return;
             }
-            throw new ScimException(400, "invalidPath", "Unknown member sub-attribute: " + subAttr);
+            throw new ScimException(400, SCIM_TYPE_INVALID_PATH, "Unknown member sub-attribute: " + subAttr);
         }
 
         if (!(value instanceof Map<?, ?> rawMap)) {
@@ -602,15 +604,11 @@ public class ScimGroupService {
     }
 
     @SuppressWarnings("unchecked")
-    private void applyFilteredMemberReplace(ScimGroup group, String normPath, String rawPath, Object value) {
-        int closeIdx = findClosingBracketOutsideQuotes(normPath, 7);
-        if (closeIdx < 0) {
-            throw new ScimException(400, "invalidPath", "Unclosed bracket in path: " + rawPath);
-        }
-        String filterExpr = normPath.substring(8, closeIdx);
+    private void applyFilteredMemberReplace(ScimGroup group, ScimPathSyntax.ParsedValuePath valuePath,
+            String rawPath, Object value) {
+        String subAttr = valuePath.subAttr();
+        String filterExpr = valuePath.filter();
         validateMemberFilterSyntax(filterExpr, rawPath);
-        String remainder = normPath.substring(closeIdx + 1).trim();
-        String subAttr = remainder.startsWith(".") ? remainder.substring(1).trim() : (remainder.isEmpty() ? null : remainder);
 
         List<ScimGroupMembership> matched = new ArrayList<>();
         for (ScimGroupMembership m : group.getMembers()) {
@@ -636,7 +634,7 @@ public class ScimGroupService {
                 }
                 return;
             }
-            throw new ScimException(400, "invalidPath", "Unknown member sub-attribute: " + subAttr);
+            throw new ScimException(400, SCIM_TYPE_INVALID_PATH, "Unknown member sub-attribute: " + subAttr);
         }
 
         if (!(value instanceof Map<?, ?> rawMap)) {
@@ -671,56 +669,47 @@ public class ScimGroupService {
         }
     }
 
-    private void applyAddValueMap(ScimGroup group, UUID workspaceId, Map<String, Object> valueMap) {
+    private void applyGroupValueMap(ScimGroup group, UUID workspaceId,
+            Map<String, Object> valueMap, boolean replaceMembers) {
         for (Map.Entry<String, Object> entry : valueMap.entrySet()) {
-            String key = normalizeGroupPath(entry.getKey());
-            if (key == null) continue;
-            if ("id".equalsIgnoreCase(key) || "schemas".equalsIgnoreCase(key) || "meta".equalsIgnoreCase(key)) {
-                continue;
-            }
-            if (isReadOnlyGroupPath(key)) {
-                throw new ScimException(400, "mutability", "Attribute '" + entry.getKey() + "' is readOnly");
-            }
-            if (KEY_DISPLAY_NAME.equalsIgnoreCase(key)) {
-                String dn = ScimCanonicalizer.requireNullableString(entry.getValue(), KEY_DISPLAY_NAME);
-                if (dn == null || dn.isBlank()) {
-                    throw new ScimException(400, "invalidValue", KEY_DISPLAY_NAME + " is required");
-                }
-                updateDisplayName(group, workspaceId, dn);
-            } else if (KEY_EXTERNAL_ID.equalsIgnoreCase(key)) {
-                group.setExternalId(ScimCanonicalizer.requireNullableString(entry.getValue(), KEY_EXTERNAL_ID));
-            } else if (KEY_MEMBERS.equalsIgnoreCase(key)) {
-                addMissingMembers(group, workspaceId, castMembers(entry.getValue()));
-            } else {
-                throw new ScimException(400, "invalidPath", "Unknown Group attribute: " + entry.getKey());
-            }
+            applyGroupValueMapEntry(group, workspaceId, entry.getKey(), entry.getValue(), replaceMembers);
         }
     }
 
-    private void applyReplaceValueMap(ScimGroup group, UUID workspaceId, Map<String, Object> valueMap) {
-        for (Map.Entry<String, Object> entry : valueMap.entrySet()) {
-            String key = normalizeGroupPath(entry.getKey());
-            if (key == null) continue;
-            if ("id".equalsIgnoreCase(key) || "schemas".equalsIgnoreCase(key) || "meta".equalsIgnoreCase(key)) {
-                continue;
-            }
-            if (isReadOnlyGroupPath(key)) {
-                throw new ScimException(400, "mutability", "Attribute '" + entry.getKey() + "' is readOnly");
-            }
-            if (KEY_DISPLAY_NAME.equalsIgnoreCase(key)) {
-                String dn = ScimCanonicalizer.requireNullableString(entry.getValue(), KEY_DISPLAY_NAME);
-                if (dn == null || dn.isBlank()) {
-                    throw new ScimException(400, "invalidValue", KEY_DISPLAY_NAME + " is required");
-                }
-                updateDisplayName(group, workspaceId, dn);
-            } else if (KEY_EXTERNAL_ID.equalsIgnoreCase(key)) {
-                group.setExternalId(ScimCanonicalizer.requireNullableString(entry.getValue(), KEY_EXTERNAL_ID));
-            } else if (KEY_MEMBERS.equalsIgnoreCase(key)) {
-                replaceMembers(group, workspaceId, castMembers(entry.getValue()));
-            } else {
-                throw new ScimException(400, "invalidPath", "Unknown Group attribute: " + entry.getKey());
-            }
+    private void applyGroupValueMapEntry(ScimGroup group, UUID workspaceId,
+            String rawKey, Object value, boolean replaceMembers) {
+        String key = normalizeGroupPath(rawKey);
+        if (key == null) {
+            throw new ScimException(400, SCIM_TYPE_INVALID_PATH, "PATCH value map key must not be empty");
         }
+        if ("id".equalsIgnoreCase(key) || "schemas".equalsIgnoreCase(key) || "meta".equalsIgnoreCase(key)) {
+            return;
+        }
+        if (isReadOnlyGroupPath(key)) {
+            throw new ScimException(400, "mutability", "Attribute '" + rawKey + "' is readOnly");
+        }
+        if (KEY_DISPLAY_NAME.equalsIgnoreCase(key)) {
+            setRequiredDisplayName(group, workspaceId, value);
+        } else if (KEY_EXTERNAL_ID.equalsIgnoreCase(key)) {
+            group.setExternalId(ScimCanonicalizer.requireNullableString(value, KEY_EXTERNAL_ID));
+        } else if (KEY_MEMBERS.equalsIgnoreCase(key)) {
+            List<Map<String, Object>> members = castMembers(value);
+            if (replaceMembers) {
+                replaceMembers(group, workspaceId, members);
+            } else {
+                addMissingMembers(group, workspaceId, members);
+            }
+        } else {
+            throw new ScimException(400, SCIM_TYPE_INVALID_PATH, "Unknown Group attribute: " + rawKey);
+        }
+    }
+
+    private void setRequiredDisplayName(ScimGroup group, UUID workspaceId, Object value) {
+        String displayName = ScimCanonicalizer.requireNullableString(value, KEY_DISPLAY_NAME);
+        if (displayName == null || displayName.isBlank()) {
+            throw new ScimException(400, "invalidValue", KEY_DISPLAY_NAME + " is required");
+        }
+        updateDisplayName(group, workspaceId, displayName);
     }
 
     private void updateDisplayName(ScimGroup group, UUID workspaceId, String newName) {
@@ -863,23 +852,6 @@ public class ScimGroupService {
             throw new ScimException(400, "invalidValue", errorMessage);
         }
         return parsed;
-    }
-
-    private static int findClosingBracketOutsideQuotes(String s, int openIdx) {
-        boolean inQuotes = false;
-        for (int i = openIdx + 1; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c == '\\' && inQuotes && i + 1 < s.length()) {
-                i++;
-                continue;
-            }
-            if (c == '"') {
-                inQuotes = !inQuotes;
-            } else if (c == ']' && !inQuotes) {
-                return i;
-            }
-        }
-        return -1;
     }
 
     private void addMissingMembers(ScimGroup group, UUID workspaceId, List<Map<String, Object>> membersToAdd) {
@@ -1145,12 +1117,30 @@ public class ScimGroupService {
         String trimmed = rawPath.trim();
         if (trimmed.toLowerCase(Locale.ROOT).startsWith(GROUP_SCHEMA_PREFIX)) {
             String stripped = trimmed.substring(GROUP_SCHEMA_PREFIX.length());
-            return stripped.isBlank() ? null : stripped;
+            if (stripped.isBlank()) {
+                throw new ScimException(400, SCIM_TYPE_INVALID_PATH,
+                        "Empty attribute name after schema prefix: " + rawPath);
+            }
+            return stripped;
         }
         return trimmed;
     }
 
+    private static ScimPathSyntax.ParsedValuePath validateAndParseGroupPath(String normPath, String rawPath) {
+        if (ScimPathSyntax.SIMPLE_ATTR_PATH_PATTERN.matcher(normPath).matches()) {
+            return null;
+        }
+        ScimPathSyntax.ParsedValuePath parsed = ScimPathSyntax.parseValuePath(normPath);
+        if (parsed != null) {
+            return parsed;
+        }
+        throw new ScimException(400, SCIM_TYPE_INVALID_PATH, "Invalid Group attribute path: " + rawPath);
+    }
+
     private static boolean isReadOnlyGroupPath(String normPath) {
+        if (!ScimPathSyntax.SIMPLE_ATTR_PATH_PATTERN.matcher(normPath).matches()) {
+            return false;
+        }
         String lower = normPath.toLowerCase(Locale.ROOT);
         return "id".equals(lower)
                 || "schemas".equals(lower)
@@ -1162,14 +1152,14 @@ public class ScimGroupService {
 
     private static void validateMemberFilterSyntax(String filterExpr, String rawPath) {
         if (filterExpr == null || !MEMBER_EQ_FILTER.matcher(filterExpr).matches()) {
-            throw new ScimException(400, "invalidFilter", "Invalid member filter in path: " + rawPath);
+            throw new ScimException(400, SCIM_TYPE_INVALID_FILTER, "Invalid member filter in path: " + rawPath);
         }
     }
 
     private static boolean matchesMemberFilter(ScimGroupMembership member, String filterExpr, String rawPath) {
         Matcher m = MEMBER_EQ_FILTER.matcher(filterExpr);
         if (!m.matches()) {
-            throw new ScimException(400, "invalidFilter", "Invalid member filter in path: " + rawPath);
+            throw new ScimException(400, SCIM_TYPE_INVALID_FILTER, "Invalid member filter in path: " + rawPath);
         }
         String attr = m.group(1).toLowerCase(Locale.ROOT);
         String target = ScimCanonicalizer.normalizeNfc(m.group(2));

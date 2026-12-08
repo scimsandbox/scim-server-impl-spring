@@ -1,10 +1,12 @@
 package de.palsoftware.scim.server.impl.scim.patch;
 
 import de.palsoftware.scim.server.impl.scim.error.ScimException;
+import de.palsoftware.scim.server.impl.scim.mapper.ScimUserMapper;
 import de.palsoftware.scim.server.impl.model.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.time.Instant;
 import java.util.*;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -326,6 +328,28 @@ class ScimPatchEngineTest {
         ScimPatchEngine.applyPatchOperations(user, ops);
         assertEquals(1, user.getEmails().size());
         assertEquals("new@example.com", user.getEmails().get(0).getValue());
+
+        // Single object map replaces the multi-valued attribute
+        ScimPatchEngine.applyPatchOperations(user, List.of(
+            Map.of("op", "replace", "path", "emails", "value", Map.of("value", "single@example.com", "type", "home"))
+        ));
+        assertEquals(1, user.getEmails().size());
+        assertEquals("single@example.com", user.getEmails().get(0).getValue());
+
+        // Null value clears the multi-valued attribute
+        Map<String, Object> clearEmailsOp = new HashMap<>();
+        clearEmailsOp.put("op", "replace");
+        clearEmailsOp.put("path", "emails");
+        clearEmailsOp.put("value", null);
+        ScimPatchEngine.applyPatchOperations(user, List.of(clearEmailsOp));
+        assertTrue(user.getEmails().isEmpty());
+
+        // Scalar value rejected with 400 invalidValue
+        ScimException invalidTypeEx = assertThrows(ScimException.class, () ->
+            ScimPatchEngine.applyPatchOperations(user, List.of(
+                Map.of("op", "replace", "path", "emails", "value", "not-an-array"))));
+        assertEquals(400, invalidTypeEx.getHttpStatus());
+        assertEquals("invalidValue", invalidTypeEx.getScimType());
     }
 
     // ── REMOVE TESTS ──
@@ -803,8 +827,12 @@ class ScimPatchEngineTest {
 
         // Compound filter on addresses.locality + type
         ScimPatchEngine.applyPatchOperations(user, List.of(
-                Map.of("op", "replace", "path", "addresses[locality eq \"Berlin\" and type eq \"work\"].postalCode", "value", "10117")));
+                Map.of("op", "replace", "path", "addresses[locality eq \"Berlin\" and type eq \"work\"].postalCode", "value", "10117"),
+                Map.of("op", "replace", "path", "addresses[type eq \"work\" and locality eq \"Berlin\"]",
+                        "value", Map.of("locality", "Berlin", "region", "BE", "country", "DE"))));
         assertEquals("10117", workBerlin.getPostalCode());
+        assertEquals("BE", workBerlin.getRegion());
+        assertEquals("DE", workBerlin.getCountry());
         assertNull(workMunich.getPostalCode());
 
         // Non-eq operator (sw) + pr in filtered remove
@@ -892,5 +920,463 @@ class ScimPatchEngineTest {
                                 ent + ":manager.$ref", "/Users/" + mgr2)))));
         assertEquals(400, conflict.getHttpStatus());
         assertEquals("invalidValue", conflict.getScimType());
+    }
+
+    @Test
+    // RFC7644-3.12-imp-415857
+    void testRfc7644Figure7_malformedPaths_return400AndLeaveUserUntouched() {
+        user.setTitle("Engineer");
+        user.setNameGivenName("Ada");
+        ScimUserEmail existingEmail = new ScimUserEmail();
+        existingEmail.setValue("work@example.com");
+        existingEmail.setType("work");
+        user.getEmails().add(existingEmail);
+
+        String corePrefix = "urn:ietf:params:scim:schemas:core:2.0:User:";
+        String entPrefix = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User";
+
+        List<String> invalidPathCases = List.of(
+                // RFC7644-3.12-imp-415857 payloads (1) & (3)
+                "emails[type eq",
+                "..invalid..path",
+                // Non-filtered malformed Figure 7 paths
+                ".title",
+                "title.",
+                "name..givenName",
+                "name.givenName.extra",
+                "123bad",
+                "title with space",
+                "foo/bar",
+                "groups[unclosed",
+                "meta..created",
+                "meta.",
+                "$bad",
+                "ti$tle",
+                "em$ails",
+                "name.gi$venName",
+                "name.$bad",
+                // Malformed bracketed/filtered paths
+                "emails]",
+                "em$ails[type eq \"work\"]",
+                "emails[type eq \"work\"].$bad",
+                "emails[type eq \"work\"]].value",
+                "emails[type eq \"work\"][1]",
+                "groups[value eq \"1\"]].display",
+                "emails[type eq \"work\"].",
+                "emails[type eq \"work\"]..value",
+                "emails[type eq \"work\"]extra",
+                "emails[type eq \"work\"].value.extra",
+                "123[type eq \"work\"]",
+                // Dangling/malformed URN paths
+                corePrefix,
+                corePrefix + "   ",
+                corePrefix + "..invalid..path",
+                entPrefix + ":",
+                entPrefix + ".",
+                entPrefix + ":..bad",
+                entPrefix + ":a.b.c",
+                entPrefix + ".manager.",
+                entPrefix + ": department",
+                entPrefix + ". department"
+        );
+
+        List<String> emptyFilterCases = List.of(
+                // RFC7644-3.12-imp-415857 payload (2)
+                "emails[].value",
+                "emails[]",
+                "emails[   ].value",
+                "groups[]"
+        );
+
+        for (String badPath : invalidPathCases) {
+            for (String op : List.of("add", "replace", "remove")) {
+                Map<String, Object> patchOp = "remove".equals(op)
+                        ? Map.of("op", op, "path", badPath)
+                        : Map.of("op", op, "path", badPath, "value", "val");
+                ScimException ex = assertThrows(ScimException.class,
+                        () -> ScimPatchEngine.applyPatchOperations(user, List.of(patchOp)),
+                        "Expected 400 invalidPath for op=" + op + ", path=" + badPath);
+                assertEquals(400, ex.getHttpStatus(), "path=" + badPath);
+                assertEquals("invalidPath", ex.getScimType(), "op=" + op + ", path=" + badPath);
+                assertEquals("Engineer", user.getTitle());
+                assertEquals("Ada", user.getNameGivenName());
+                assertEquals(1, user.getEmails().size());
+                assertEquals("work@example.com", user.getEmails().get(0).getValue());
+            }
+        }
+
+        for (String emptyFilterPath : emptyFilterCases) {
+            for (String op : List.of("add", "replace", "remove")) {
+                Map<String, Object> patchOp = "remove".equals(op)
+                        ? Map.of("op", op, "path", emptyFilterPath)
+                        : Map.of("op", op, "path", emptyFilterPath, "value", "val");
+                ScimException ex = assertThrows(ScimException.class,
+                        () -> ScimPatchEngine.applyPatchOperations(user, List.of(patchOp)),
+                        "Expected 400 invalidFilter for op=" + op + ", path=" + emptyFilterPath);
+                assertEquals(400, ex.getHttpStatus(), "path=" + emptyFilterPath);
+                assertEquals("invalidFilter", ex.getScimType(), "op=" + op + ", path=" + emptyFilterPath);
+                assertEquals("Engineer", user.getTitle());
+                assertEquals("Ada", user.getNameGivenName());
+                assertEquals(1, user.getEmails().size());
+                assertEquals("work@example.com", user.getEmails().get(0).getValue());
+            }
+        }
+    }
+
+    @Test
+    void testRfc7644Figure7_pathlessValueMapMalformedKeys_return400InvalidPath() {
+        user.setTitle("Engineer");
+        String corePrefix = "urn:ietf:params:scim:schemas:core:2.0:User:";
+        String entPrefix = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User";
+
+        List<String> malformedKeys = List.of(
+                // Dotted malformed keys
+                "..invalid..path",
+                ".title",
+                "title.",
+                "name..givenName",
+                "name.givenName.extra",
+                "meta..created",
+                // Non-dotted malformed keys
+                "emails[type eq",
+                "emails[]",
+                "123bad",
+                "title with space",
+                "foo/bar",
+                "$bad",
+                "groups[value eq \"1\"]",
+                corePrefix + " title",
+                // Dangling/malformed URN keys & empty key
+                corePrefix,
+                entPrefix + ":..bad",
+                entPrefix + ":a.b.c",
+                ""
+        );
+
+        for (String badKey : malformedKeys) {
+            for (String op : List.of("add", "replace")) {
+                Map<String, Object> valueMap = new LinkedHashMap<>();
+                valueMap.put(badKey, "x");
+                ScimException ex = assertThrows(ScimException.class,
+                        () -> ScimPatchEngine.applyPatchOperations(user, List.of(Map.of("op", op, "value", valueMap))),
+                        "Expected 400 invalidPath for pathless " + op + " key=" + badKey);
+                assertEquals(400, ex.getHttpStatus());
+                assertEquals("invalidPath", ex.getScimType(), "op=" + op + ", key=" + badKey);
+                assertEquals("Engineer", user.getTitle());
+            }
+        }
+
+        // Null key in pathless value map returns 400 invalidPath (not NPE)
+        Map<String, Object> nullKeyMap = new LinkedHashMap<>();
+        nullKeyMap.put(null, "x");
+        ScimException nullKeyEx = assertThrows(ScimException.class,
+                () -> ScimPatchEngine.applyPatchOperations(user, List.of(Map.of("op", "replace", "value", nullKeyMap))));
+        assertEquals(400, nullKeyEx.getHttpStatus());
+        assertEquals("invalidPath", nullKeyEx.getScimType());
+
+        // Valid read-only dotted key in pathless value map still returns 400 mutability
+        ScimException readOnlyEx = assertThrows(ScimException.class,
+                () -> ScimPatchEngine.applyPatchOperations(user, List.of(Map.of("op", "replace", "value", Map.of("meta.created", "2025-01-01T00:00:00Z")))));
+        assertEquals(400, readOnlyEx.getHttpStatus());
+        assertEquals("mutability", readOnlyEx.getScimType());
+
+        // Valid dotted sub-attribute and enterprise extension key in pathless value map succeed
+        ScimPatchEngine.applyPatchOperations(user, List.of(Map.of(
+                "op", "replace",
+                "value", Map.of(
+                        "id", "ignored-id",
+                        "schemas", List.of("urn:ietf:params:scim:schemas:core:2.0:User"),
+                        "meta", Map.of("resourceType", "User"),
+                        "name.givenName", "Grace",
+                        entPrefix, Map.of("division", "Labs"),
+                        entPrefix + ":department", "Research"))));
+        assertEquals("Grace", user.getNameGivenName());
+        assertEquals("Labs", user.getEnterpriseDivision());
+        assertEquals("Research", user.getEnterpriseDepartment());
+
+        // Pathless value map with read-only groups returns 400 mutability; non-object core URN returns 400 invalidValue
+        ScimException groupsMapEx = assertThrows(ScimException.class,
+                () -> ScimPatchEngine.applyPatchOperations(user, List.of(Map.of(
+                        "op", "replace", "value", Map.of("groups", List.of())))));
+        assertEquals(400, groupsMapEx.getHttpStatus());
+        assertEquals("mutability", groupsMapEx.getScimType());
+
+        ScimException badCoreMapEx = assertThrows(ScimException.class,
+                () -> ScimPatchEngine.applyPatchOperations(user, List.of(Map.of(
+                        "op", "replace", "value", Map.of("urn:ietf:params:scim:schemas:core:2.0:User", "not-a-map")))));
+        assertEquals(400, badCoreMapEx.getHttpStatus());
+        assertEquals("invalidValue", badCoreMapEx.getScimType());
+    }
+
+    @Test
+    void testApplySingleOperation_invalidOpAndNonStringPath_return400() {
+        List<Map<String, Object>> nullOpList = new ArrayList<>();
+        nullOpList.add(null);
+        ScimException nullOpEx = assertThrows(ScimException.class,
+                () -> ScimPatchEngine.applyPatchOperations(user, nullOpList));
+        assertEquals(400, nullOpEx.getHttpStatus());
+        assertEquals("invalidSyntax", nullOpEx.getScimType());
+
+        for (Object badOpVal : List.of("   ", 123)) {
+            ScimException badOpEx = assertThrows(ScimException.class,
+                    () -> ScimPatchEngine.applyPatchOperations(user, List.of(Map.of("op", badOpVal, "path", "title", "value", "x"))));
+            assertEquals(400, badOpEx.getHttpStatus());
+            assertEquals("invalidValue", badOpEx.getScimType());
+        }
+
+        ScimException nonStringPathEx = assertThrows(ScimException.class,
+                () -> ScimPatchEngine.applyPatchOperations(user, List.of(Map.of("op", "replace", "path", 42, "value", "x"))));
+        assertEquals(400, nonStringPathEx.getHttpStatus());
+        assertEquals("invalidSyntax", nonStringPathEx.getScimType());
+    }
+
+    @Test
+    void testFilteredRemoveSubAttribute_clearsOnlyTargetSubAttrAndPreservesElement() {
+        // Unknown sub-attribute fails with 400 invalidPath even on an empty collection
+        ScimException emptyUnknownEx = assertThrows(ScimException.class,
+                () -> ScimPatchEngine.applyPatchOperations(user, List.of(
+                        Map.of("op", "remove", "path", "emails[type eq \"work\"].unknownSub"))));
+        assertEquals(400, emptyUnknownEx.getHttpStatus());
+        assertEquals("invalidPath", emptyUnknownEx.getScimType());
+
+        ScimUserEmail workEmail = new ScimUserEmail();
+        workEmail.setValue("work@example.com");
+        workEmail.setType("work");
+        workEmail.setDisplay("Work Email");
+        workEmail.setPrimaryFlag(true);
+
+        ScimUserEmail homeEmail = new ScimUserEmail();
+        homeEmail.setValue("home@example.com");
+        homeEmail.setType("home");
+        homeEmail.setDisplay("Home Email");
+        homeEmail.setPrimaryFlag(false);
+        user.getEmails().add(workEmail);
+        user.getEmails().add(homeEmail);
+
+        ScimUserPhoneNumber phone = new ScimUserPhoneNumber();
+        phone.setValue("+1-555-0100");
+        phone.setType("work");
+        phone.setDisplay("Office Phone");
+        user.getPhoneNumbers().add(phone);
+
+        ScimUserAddress workAddress = new ScimUserAddress();
+        workAddress.setType("work");
+        workAddress.setStreetAddress("123 Main St");
+        workAddress.setLocality("Berlin");
+        workAddress.setPostalCode("10117");
+        workAddress.setCountry("DE");
+        user.getAddresses().add(workAddress);
+
+        ScimUserIm im = new ScimUserIm();
+        im.setValue("ada_xmpp");
+        im.setType("xmpp");
+        im.setDisplay("Ada XMPP");
+        user.getIms().add(im);
+
+        ScimUserPhoto photo = new ScimUserPhoto();
+        photo.setValue("https://example.com/ada.png");
+        photo.setType("photo");
+        photo.setDisplay("Avatar");
+        user.getPhotos().add(photo);
+
+        ScimUserRole role = new ScimUserRole();
+        role.setValue("Admin");
+        role.setDisplay("Administrator");
+        user.getRoles().add(role);
+
+        ScimUserEntitlement ent = new ScimUserEntitlement();
+        ent.setValue("Premium");
+        ent.setDisplay("Premium Tier");
+        user.getEntitlements().add(ent);
+
+        ScimUserX509Certificate cert = new ScimUserX509Certificate();
+        cert.setValue("QUJD");
+        cert.setDisplay("Primary Cert");
+        user.getX509Certificates().add(cert);
+
+        // Remove only sub-attributes across all 8 collections; elements and other sub-attributes stay intact
+        ScimPatchEngine.applyPatchOperations(user, List.of(
+                Map.of("op", "remove", "path", "emails[type eq \"work\"].display"),
+                Map.of("op", "remove", "path", "emails[type eq \"work\"].primary"),
+                Map.of("op", "remove", "path", "phoneNumbers[type eq \"work\"].display"),
+                Map.of("op", "remove", "path", "addresses[type eq \"work\"].postalCode"),
+                Map.of("op", "remove", "path", "addresses[type eq \"work\"].country"),
+                Map.of("op", "remove", "path", "ims[type eq \"xmpp\"].display"),
+                Map.of("op", "remove", "path", "photos[type eq \"photo\"].display"),
+                Map.of("op", "remove", "path", "roles[value eq \"Admin\"].display"),
+                Map.of("op", "remove", "path", "entitlements[value eq \"Premium\"].display"),
+                Map.of("op", "remove", "path", "x509Certificates[value eq \"QUJD\"].display")
+        ));
+
+        assertEquals(2, user.getEmails().size());
+        assertEquals("work@example.com", workEmail.getValue());
+        assertEquals("work", workEmail.getType());
+        assertNull(workEmail.getDisplay());
+        assertFalse(workEmail.isPrimaryFlag());
+        assertEquals("Home Email", homeEmail.getDisplay());
+
+        assertEquals(1, user.getPhoneNumbers().size());
+        assertEquals("+1-555-0100", phone.getValue());
+        assertNull(phone.getDisplay());
+
+        assertEquals(1, user.getAddresses().size());
+        assertEquals("123 Main St", workAddress.getStreetAddress());
+        assertEquals("Berlin", workAddress.getLocality());
+        assertNull(workAddress.getPostalCode());
+        assertNull(workAddress.getCountry());
+
+        assertEquals(1, user.getIms().size());
+        assertEquals("ada_xmpp", im.getValue());
+        assertNull(im.getDisplay());
+
+        assertEquals(1, user.getPhotos().size());
+        assertEquals("https://example.com/ada.png", photo.getValue());
+        assertNull(photo.getDisplay());
+
+        assertEquals(1, user.getRoles().size());
+        assertEquals("Admin", role.getValue());
+        assertNull(role.getDisplay());
+
+        assertEquals(1, user.getEntitlements().size());
+        assertEquals("Premium", ent.getValue());
+        assertNull(ent.getDisplay());
+
+        assertEquals(1, user.getX509Certificates().size());
+        assertEquals("QUJD", cert.getValue());
+        assertNull(cert.getDisplay());
+
+        // Non-matching filter with valid sub-attribute is a no-op (RFC 7644 §3.5.2.2)
+        ScimPatchEngine.applyPatchOperations(user, List.of(
+                Map.of("op", "remove", "path", "emails[type eq \"other\"].display")));
+        assertEquals(2, user.getEmails().size());
+        assertEquals("Home Email", homeEmail.getDisplay());
+
+        // Unknown address sub-attribute fails with 400 invalidPath
+        ScimException unknownAddrSubEx = assertThrows(ScimException.class,
+                () -> ScimPatchEngine.applyPatchOperations(user, List.of(
+                        Map.of("op", "remove", "path", "addresses[type eq \"work\"].unknownSub"))));
+        assertEquals(400, unknownAddrSubEx.getHttpStatus());
+        assertEquals("invalidPath", unknownAddrSubEx.getScimType());
+
+        // Removing .value on value-keyed collections drops the matching element cleanly while keeping non-matching elements
+        ScimPatchEngine.applyPatchOperations(user, List.of(
+                Map.of("op", "remove", "path", "emails[type eq \"work\"].value")));
+        assertEquals(1, user.getEmails().size());
+        assertEquals("home@example.com", user.getEmails().get(0).getValue());
+        assertEquals("home", user.getEmails().get(0).getType());
+        assertEquals("Home Email", user.getEmails().get(0).getDisplay());
+
+        Instant now = Instant.now();
+        user.setCreatedAt(now);
+        user.setLastModified(now);
+        Map<String, Object> scimResponse = ScimUserMapper.toScimResponse(
+                user, "https://scim.example.com/scim/v2", List.of());
+        assertNotNull(scimResponse.get("emails"));
+        assertEquals(1, ((List<?>) scimResponse.get("emails")).size());
+    }
+
+    @Test
+    void testRfc7644Figure7_validBoundaryPathsAndSemanticsPreserved() {
+        String coreUrn = "urn:ietf:params:scim:schemas:core:2.0:User";
+        String entUrn = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User";
+        UUID mgrId = UUID.randomUUID();
+
+        // Whole-schema URN paths work for add/replace/remove
+        ScimPatchEngine.applyPatchOperations(user, List.of(
+                Map.of("op", "add", "path", coreUrn, "value", Map.of("title", "Principal")),
+                Map.of("op", "replace", "path", coreUrn, "value", Map.of("displayName", "Principal User")),
+                Map.of("op", "add", "path", entUrn, "value", Map.of("department", "Engineering")),
+                Map.of("op", "replace", "path", entUrn + ".manager.$ref", "value", "/Users/" + mgrId),
+                Map.of("op", "replace", "path", coreUrn + ":name.givenName", "value", "Linus")
+        ));
+        assertEquals("Principal", user.getTitle());
+        assertEquals("Principal User", user.getDisplayName());
+        assertEquals("Engineering", user.getEnterpriseDepartment());
+        assertEquals(mgrId.toString(), user.getEnterpriseManagerValue());
+        assertEquals("/Users/" + mgrId, user.getEnterpriseManagerRef());
+        assertEquals("Linus", user.getNameGivenName());
+
+        ScimPatchEngine.applyPatchOperations(user, List.of(Map.of("op", "remove", "path", entUrn)));
+        assertNull(user.getEnterpriseDepartment());
+        assertNull(user.getEnterpriseManagerValue());
+
+        // Filtered path with .$ref passes Figure 7 syntax (fails at email sub-attr lookup with noTarget, not invalidPath)
+        ScimUserEmail email = new ScimUserEmail();
+        email.setValue("a@example.com");
+        email.setType("work");
+        user.getEmails().add(email);
+        ScimException refSubEx = assertThrows(ScimException.class,
+                () -> ScimPatchEngine.applyPatchOperations(user, List.of(
+                        Map.of("op", "replace", "path", "emails[type eq \"work\"].$ref", "value", "/Users/1"))));
+        assertEquals(400, refSubEx.getHttpStatus());
+        assertEquals("noTarget", refSubEx.getScimType());
+
+        // Quoted ']' and '[]' inside filter string literals work properly
+        ScimUserEmail bracketEmail = new ScimUserEmail();
+        bracketEmail.setValue("a]b");
+        bracketEmail.setType("other");
+        ScimUserEmail emptyBracketEmail = new ScimUserEmail();
+        emptyBracketEmail.setValue("a[]b");
+        emptyBracketEmail.setType("home");
+        user.getEmails().add(bracketEmail);
+        user.getEmails().add(emptyBracketEmail);
+
+        ScimPatchEngine.applyPatchOperations(user, List.of(
+                Map.of("op", "add", "path", "emails[type eq \"work\"].display", "value", "Added Display"),
+                Map.of("op", "replace", "path", "emails[value eq \"a]b\"].display", "value", "Bracket Display"),
+                Map.of("op", "remove", "path", "emails[value eq \"a[]b\"]")
+        ));
+        assertEquals("Added Display", email.getDisplay());
+        assertEquals("Bracket Display", bracketEmail.getDisplay());
+        assertFalse(user.getEmails().stream().anyMatch(e -> "a[]b".equals(e.getValue())));
+
+        // Valid read-only paths preserve 400 mutability
+        for (String readOnlyPath : List.of(
+                "id",
+                "schemas",
+                "groups",
+                "groups.value",
+                "groups[value eq \"1\"]",
+                "groups[value eq \"1\"].display",
+                "meta",
+                "meta.created",
+                "manager.displayName",
+                entUrn + ":manager.displayName",
+                entUrn + ".manager.displayName")) {
+            ScimException roEx = assertThrows(ScimException.class,
+                    () -> ScimPatchEngine.applyPatchOperations(user, List.of(
+                            Map.of("op", "replace", "path", readOnlyPath, "value", "x"))),
+                    "Expected 400 mutability for path=" + readOnlyPath);
+            assertEquals(400, roEx.getHttpStatus());
+            assertEquals("mutability", roEx.getScimType(), "path=" + readOnlyPath);
+        }
+
+        // Whitespace-only path behaves as pathless for add/replace and 400 noTarget for remove
+        ScimPatchEngine.applyPatchOperations(user, List.of(
+                Map.of("op", "add", "path", "   ", "value", Map.of("nickName", "AddedViaBlankPath")),
+                Map.of("op", "replace", "path", "   ", "value", Map.of("title", "ReplacedViaBlankPath"))
+        ));
+        assertEquals("AddedViaBlankPath", user.getNickName());
+        assertEquals("ReplacedViaBlankPath", user.getTitle());
+
+        // Remove without path (omitted, empty, whitespace-only) preserves 400 noTarget
+        ScimException removeNoPathEx = assertThrows(ScimException.class,
+                () -> ScimPatchEngine.applyPatchOperations(user, List.of(Map.of("op", "remove"))));
+        assertEquals(400, removeNoPathEx.getHttpStatus());
+        assertEquals("noTarget", removeNoPathEx.getScimType());
+
+        for (String blankPath : List.of("", "   ")) {
+            ScimException removeBlankPathEx = assertThrows(ScimException.class,
+                    () -> ScimPatchEngine.applyPatchOperations(user, List.of(Map.of("op", "remove", "path", blankPath))));
+            assertEquals(400, removeBlankPathEx.getHttpStatus());
+            assertEquals("noTarget", removeBlankPathEx.getScimType());
+        }
+
+        // Valid valuePath filter with no match preserves 400 noTarget
+        ScimException noMatchEx = assertThrows(ScimException.class,
+                () -> ScimPatchEngine.applyPatchOperations(user, List.of(
+                        Map.of("op", "replace", "path", "emails[type eq \"home\"].value", "value", "h@example.com"))));
+        assertEquals(400, noMatchEx.getHttpStatus());
+        assertEquals("noTarget", noMatchEx.getScimType());
     }
 }

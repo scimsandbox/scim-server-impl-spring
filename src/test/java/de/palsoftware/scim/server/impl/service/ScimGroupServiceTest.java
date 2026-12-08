@@ -22,6 +22,7 @@ import org.springframework.data.domain.Sort;
 import org.springframework.data.jpa.domain.Specification;
 
 
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -31,6 +32,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -719,6 +721,291 @@ class ScimGroupServiceTest {
             assertThat(patchPathlessEx).isNotNull();
             assertThat(patchPathlessEx.getHttpStatus()).isEqualTo(400);
             assertThat(patchPathlessEx.getScimType()).isEqualTo("invalidValue");
+        }
+    }
+
+    @Test
+    void patchGroup_malformedPaths_return400InvalidPathOrInvalidFilter() {
+        when(groupRepository.findByIdAndWorkspaceId(groupId, workspaceId)).thenReturn(Optional.of(group));
+
+        List<String> invalidPathCases = List.of(
+                "..invalid..path",
+                "meta..created",
+                "ti$tle",
+                "urn:ietf:params:scim:schemas:core:2.0:Group:",
+                "members[value eq",
+                "mem$bers[value eq \"123\"]",
+                "members[value eq \"123\"]display",
+                "members[value eq \"123\"]].display",
+                "members[value eq \"123\"][1]",
+                "groups[value eq \"1\"]].display",
+                "members[value eq \"123\"].",
+                "members[value eq \"123\"]..display",
+                "members[value eq \"123\"].display.extra",
+                "members[value eq \"123\"].$bad"
+        );
+        for (String badPath : invalidPathCases) {
+            for (String op : List.of("add", "replace", "remove")) {
+                Map<String, Object> patchOp = "remove".equals(op)
+                        ? Map.of("op", op, "path", badPath)
+                        : Map.of("op", op, "path", badPath, "value", "x");
+                ScimException ex = catchThrowableOfType(ScimException.class,
+                        () -> service.patchGroup(workspaceId, groupId, List.of(patchOp), null));
+                assertThat(ex).as("op=%s path=%s", op, badPath).isNotNull();
+                assertThat(ex.getHttpStatus()).isEqualTo(400);
+                assertThat(ex.getScimType()).as("op=%s path=%s", op, badPath).isEqualTo("invalidPath");
+            }
+        }
+
+        // Empty or malformed member filter returns 400 invalidFilter even when group has no members
+        for (String badFilterPath : List.of("members[].value", "members[bad].display")) {
+            for (String op : List.of("add", "replace", "remove")) {
+                Map<String, Object> patchOp = "remove".equals(op)
+                        ? Map.of("op", op, "path", badFilterPath)
+                        : Map.of("op", op, "path", badFilterPath, "value", "x");
+                ScimException ex = catchThrowableOfType(ScimException.class,
+                        () -> service.patchGroup(workspaceId, groupId, List.of(patchOp), null));
+                assertThat(ex).as("op=%s path=%s", op, badFilterPath).isNotNull();
+                assertThat(ex.getHttpStatus()).isEqualTo(400);
+                assertThat(ex.getScimType()).as("op=%s path=%s", op, badFilterPath).isEqualTo("invalidFilter");
+            }
+        }
+
+        // Valid read-only path still returns 400 mutability
+        ScimException roEx = catchThrowableOfType(ScimException.class,
+                () -> service.patchGroup(workspaceId, groupId, List.of(
+                        Map.of("op", "replace", "path", "meta.created", "value", "2025-01-01T00:00:00Z")), null));
+        assertThat(roEx).isNotNull();
+        assertThat(roEx.getHttpStatus()).isEqualTo(400);
+        assertThat(roEx.getScimType()).isEqualTo("mutability");
+
+        // All rejected operations must leave group state untouched and never persist
+        assertThat(group.getDisplayName()).isEqualTo("TestGroup");
+        assertThat(group.getExternalId()).isNull();
+        assertThat(group.getMembers()).isEmpty();
+        verify(groupRepository, never()).save(any());
+
+        // Valid Group URN-prefixed path succeeds
+        when(groupRepository.save(any(ScimGroup.class))).thenAnswer(inv -> inv.getArgument(0));
+        ScimGroup updated = service.patchGroup(workspaceId, groupId, List.of(
+                Map.of("op", "replace", "path", "urn:ietf:params:scim:schemas:core:2.0:Group:externalId", "value", "ext-g1")), null);
+        assertThat(updated.getExternalId()).isEqualTo("ext-g1");
+    }
+
+    @Test
+    void patchGroup_filteredRemoveMemberSubAttribute_clearsMatchingDisplayAndRejectsUnknownSubAttr() {
+        UUID matchingId = UUID.randomUUID();
+        UUID otherId = UUID.randomUUID();
+
+        ScimGroupMembership matchingMember = new ScimGroupMembership();
+        matchingMember.setGroup(group);
+        matchingMember.setMemberValue(matchingId);
+        matchingMember.setMemberType("User");
+        matchingMember.setDisplay("Alice");
+
+        ScimGroupMembership otherMember = new ScimGroupMembership();
+        otherMember.setGroup(group);
+        otherMember.setMemberValue(otherId);
+        otherMember.setMemberType("User");
+        otherMember.setDisplay("Bob");
+
+        group.getMembers().add(matchingMember);
+        group.getMembers().add(otherMember);
+
+        when(groupRepository.findByIdAndWorkspaceId(groupId, workspaceId)).thenReturn(Optional.of(group));
+
+        // Unknown sub-attribute on filtered remove returns 400 invalidPath and never saves
+        ScimException unknownSubEx = catchThrowableOfType(ScimException.class,
+                () -> service.patchGroup(workspaceId, groupId, List.of(
+                        Map.of("op", "remove", "path", "members[value eq \"" + matchingId + "\"].unknownSub")), null));
+        assertThat(unknownSubEx).isNotNull();
+        assertThat(unknownSubEx.getHttpStatus()).isEqualTo(400);
+        assertThat(unknownSubEx.getScimType()).isEqualTo("invalidPath");
+        assertThat(matchingMember.getDisplay()).isEqualTo("Alice");
+        assertThat(otherMember.getDisplay()).isEqualTo("Bob");
+        verify(groupRepository, never()).save(any());
+
+        // Removing .display clears only matching member's display, leaving non-matching member intact
+        when(groupRepository.save(any(ScimGroup.class))).thenAnswer(inv -> inv.getArgument(0));
+        ScimGroup updated = service.patchGroup(workspaceId, groupId, List.of(
+                Map.of("op", "remove", "path", "members[value eq \"" + matchingId + "\"].display")), null);
+        assertThat(updated.getMembers()).hasSize(2);
+        assertThat(updated.getMembers().get(0).getDisplay()).isNull();
+        assertThat(updated.getMembers().get(1).getDisplay()).isEqualTo("Bob");
+    }
+
+    @Test
+    void patchGroup_pathlessValueMapNullOrBlankKeys_return400InvalidPathAndDoNotSave() {
+        when(groupRepository.findByIdAndWorkspaceId(groupId, workspaceId)).thenReturn(Optional.of(group));
+
+        for (String op : List.of("add", "replace")) {
+            for (String badKey : Arrays.asList(null, "", "   ")) {
+                Map<String, Object> valueMap = new HashMap<>();
+                valueMap.put(badKey, "x");
+                List<Map<String, Object>> ops = List.of(Map.of("op", op, "value", valueMap));
+
+                ScimException ex = catchThrowableOfType(ScimException.class,
+                        () -> service.patchGroup(workspaceId, groupId, ops, null));
+
+                assertThat(ex).as("op=%s key=%s", op, badKey).isNotNull();
+                assertThat(ex.getHttpStatus()).isEqualTo(400);
+                assertThat(ex.getScimType()).as("op=%s key=%s", op, badKey).isEqualTo("invalidPath");
+            }
+        }
+
+        assertThat(group.getDisplayName()).isEqualTo("TestGroup");
+        verify(groupRepository, never()).save(any());
+    }
+
+    @Test
+    void patchGroup_unknownFilteredAttrOrMemberSubAttr_returns400InvalidPath() {
+        ScimGroupMembership existingMember = new ScimGroupMembership();
+        existingMember.setGroup(group);
+        existingMember.setMemberValue(user.getId());
+        existingMember.setMemberType("User");
+        existingMember.setDisplay("Member One");
+        group.getMembers().add(existingMember);
+
+        when(groupRepository.findByIdAndWorkspaceId(groupId, workspaceId)).thenReturn(Optional.of(group));
+
+        for (String op : List.of("add", "replace", "remove")) {
+            Map<String, Object> unknownFilteredAttr = "remove".equals(op)
+                    ? Map.of("op", op, "path", "otherAttr[value eq \"1\"]")
+                    : Map.of("op", op, "path", "otherAttr[value eq \"1\"]", "value", "x");
+            ScimException ex = catchThrowableOfType(ScimException.class,
+                    () -> service.patchGroup(workspaceId, groupId, List.of(unknownFilteredAttr), null));
+            assertThat(ex).isNotNull();
+            assertThat(ex.getHttpStatus()).isEqualTo(400);
+            assertThat(ex.getScimType()).isEqualTo("invalidPath");
+        }
+        for (String op : List.of("add", "replace")) {
+            ScimException unknownSub = catchThrowableOfType(ScimException.class,
+                    () -> service.patchGroup(workspaceId, groupId, List.of(
+                            Map.of("op", op, "path", "members[value eq \"" + user.getId() + "\"].unknownSub", "value", "x")), null));
+            assertThat(unknownSub).isNotNull();
+            assertThat(unknownSub.getHttpStatus()).isEqualTo(400);
+            assertThat(unknownSub.getScimType()).isEqualTo("invalidPath");
+        }
+    }
+
+    @Test
+    void patchGroup_invalidPathlessValueMapOrDisplayName_returns400() {
+        when(groupRepository.findByIdAndWorkspaceId(groupId, workspaceId)).thenReturn(Optional.of(group));
+
+        ScimException roMapEx = catchThrowableOfType(ScimException.class,
+                () -> service.patchGroup(workspaceId, groupId, List.of(
+                        Map.of("op", "replace", "value", Map.of("meta.created", "2025-01-01T00:00:00Z"))), null));
+        assertThat(roMapEx).isNotNull();
+        assertThat(roMapEx.getScimType()).isEqualTo("mutability");
+
+        ScimException blankDnEx = catchThrowableOfType(ScimException.class,
+                () -> service.patchGroup(workspaceId, groupId, List.of(
+                        Map.of("op", "add", "path", "displayName", "value", "   ")), null));
+        assertThat(blankDnEx).isNotNull();
+        assertThat(blankDnEx.getScimType()).isEqualTo("invalidValue");
+
+        Map<String, Object> nullDnOp = new HashMap<>();
+        nullDnOp.put("op", "replace");
+        nullDnOp.put("path", "displayName");
+        nullDnOp.put("value", null);
+        ScimException nullDnEx = catchThrowableOfType(ScimException.class,
+                () -> service.patchGroup(workspaceId, groupId, List.of(nullDnOp), null));
+        assertThat(nullDnEx).isNotNull();
+        assertThat(nullDnEx.getScimType()).isEqualTo("invalidValue");
+
+        ScimException unknownMapKeyEx = catchThrowableOfType(ScimException.class,
+                () -> service.patchGroup(workspaceId, groupId, List.of(
+                        Map.of("op", "add", "value", Map.of("unknownKey", "x"))), null));
+        assertThat(unknownMapKeyEx).isNotNull();
+        assertThat(unknownMapKeyEx.getScimType()).isEqualTo("invalidPath");
+    }
+
+    @Test
+    void patchGroup_pathlessValueMapAddAndReplace_updatesAllowedAttributes() {
+        ScimGroupMembership existingMember = new ScimGroupMembership();
+        existingMember.setGroup(group);
+        existingMember.setMemberValue(user.getId());
+        existingMember.setMemberType("User");
+        existingMember.setDisplay("Member One");
+        group.getMembers().add(existingMember);
+
+        when(groupRepository.findByIdAndWorkspaceId(groupId, workspaceId)).thenReturn(Optional.of(group));
+        when(userRepository.findByIdAndWorkspaceId(user.getId(), workspaceId)).thenReturn(Optional.of(user));
+        when(groupRepository.save(any(ScimGroup.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        ScimGroup afterPathlessAdd = service.patchGroup(workspaceId, groupId, List.of(
+                Map.of("op", "add", "value", Map.of(
+                        "id", "ignored",
+                        "schemas", List.of("urn:ietf:params:scim:schemas:core:2.0:Group"),
+                        "meta", Map.of("resourceType", "Group"),
+                        "displayName", "AddedGroupName",
+                        "externalId", "ext-add",
+                        "members", List.of(Map.of("value", user.getId().toString()))))), null);
+        assertThat(afterPathlessAdd.getDisplayName()).isEqualTo("AddedGroupName");
+        assertThat(afterPathlessAdd.getExternalId()).isEqualTo("ext-add");
+        assertThat(afterPathlessAdd.getMembers()).hasSize(1);
+
+        ScimGroup afterPathlessReplace = service.patchGroup(workspaceId, groupId, List.of(
+                Map.of("op", "replace", "value", Map.of(
+                        "displayName", "ReplacedGroupName",
+                        "externalId", "ext-rep",
+                        "members", List.of(Map.of("value", user.getId().toString()))))), null);
+        assertThat(afterPathlessReplace.getDisplayName()).isEqualTo("ReplacedGroupName");
+        assertThat(afterPathlessReplace.getExternalId()).isEqualTo("ext-rep");
+    }
+
+    @Test
+    void patchGroup_filteredRemoveMemberWithoutSubAttr_removesMatchingMember() {
+        ScimGroupMembership existingMember = new ScimGroupMembership();
+        existingMember.setGroup(group);
+        existingMember.setMemberValue(user.getId());
+        existingMember.setMemberType("User");
+        existingMember.setDisplay("Member One");
+        group.getMembers().add(existingMember);
+
+        when(groupRepository.findByIdAndWorkspaceId(groupId, workspaceId)).thenReturn(Optional.of(group));
+        when(groupRepository.save(any(ScimGroup.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        ScimGroup afterFilteredRemove = service.patchGroup(workspaceId, groupId, List.of(
+                Map.of("op", "remove", "path", "members[value eq \"" + user.getId() + "\"]")), null);
+        assertThat(afterFilteredRemove.getMembers()).isEmpty();
+    }
+
+    @Test
+    void patchGroup_pathlessAddMemberEnvelopesAndMixedValueMaps_behaveAsExpected() {
+        when(groupRepository.findByIdAndWorkspaceId(groupId, workspaceId)).thenReturn(Optional.of(group));
+        when(userRepository.findByIdAndWorkspaceId(user.getId(), workspaceId)).thenReturn(Optional.of(user));
+        when(groupRepository.save(any(ScimGroup.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        ScimGroup afterSingleValAdd = service.patchGroup(workspaceId, groupId, List.of(
+                Map.of("op", "add", "value", Map.of("value", user.getId().toString()))), null);
+        assertThat(afterSingleValAdd.getMembers()).hasSize(1);
+
+        ScimGroup afterSingleRefAdd = service.patchGroup(workspaceId, groupId, List.of(
+                Map.of("op", "add", "value", Map.of("$ref", "/Users/" + user.getId()))), null);
+        assertThat(afterSingleRefAdd.getMembers()).hasSize(1);
+
+        ScimGroup afterListAdd = service.patchGroup(workspaceId, groupId, List.of(
+                Map.of("op", "add", "value", List.of(Map.of("value", user.getId().toString())))), null);
+        assertThat(afterListAdd.getMembers()).hasSize(1);
+
+        ScimException badPathlessAddEx = catchThrowableOfType(ScimException.class,
+                () -> service.patchGroup(workspaceId, groupId, List.of(
+                        Map.of("op", "add", "value", "invalid-scalar")), null));
+        assertThat(badPathlessAddEx).isNotNull();
+        assertThat(badPathlessAddEx.getHttpStatus()).isEqualTo(400);
+        assertThat(badPathlessAddEx.getScimType()).isEqualTo("invalidValue");
+
+        // Mixed 'value' with Group resource attributes routes to resource value-map validation (not single-member envelope)
+        for (Map<String, Object> mixedMap : List.of(
+                Map.<String, Object>of("value", user.getId().toString(), "displayName", "G"),
+                Map.<String, Object>of("value", user.getId().toString(), "externalId", "ext-1"),
+                Map.<String, Object>of("value", user.getId().toString(), "members", List.of()))) {
+            ScimException mixedEx = catchThrowableOfType(ScimException.class,
+                    () -> service.patchGroup(workspaceId, groupId, List.of(Map.of("op", "add", "value", mixedMap)), null));
+            assertThat(mixedEx).isNotNull();
+            assertThat(mixedEx.getHttpStatus()).isEqualTo(400);
+            assertThat(mixedEx.getScimType()).isEqualTo("invalidPath");
         }
     }
 }
