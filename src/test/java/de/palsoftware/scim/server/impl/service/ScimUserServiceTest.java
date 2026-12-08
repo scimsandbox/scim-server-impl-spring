@@ -629,4 +629,24 @@ class ScimUserServiceTest {
         org.mockito.Mockito.verify(membershipRepository, org.mockito.Mockito.never())
                 .findByMemberValueAndWorkspaceId(userId, otherWorkspaceId);
     }
+
+    @Test
+    void patchUser_multiOpMalformedSecondPath_isAtomicAndLeavesUserUnchanged() {
+        user.setTitle("Original Title");
+        when(userRepository.findByIdAndWorkspaceId(userId, workspaceId)).thenReturn(Optional.of(user));
+
+        List<Map<String, Object>> ops = List.of(
+                Map.of("op", "replace", "path", "title", "value", "Modified Title"),
+                Map.of("op", "replace", "path", "..invalid..path", "value", "bad")
+        );
+
+        ScimException error = catchThrowableOfType(ScimException.class,
+                () -> service.patchUser(workspaceId, userId, ops, null));
+
+        assertThat(error).isNotNull();
+        assertThat(error.getHttpStatus()).isEqualTo(400);
+        assertThat(error.getScimType()).isEqualTo("invalidPath");
+        assertThat(user.getTitle()).isEqualTo("Original Title");
+        org.mockito.Mockito.verify(userRepository, org.mockito.Mockito.never()).save(any());
+    }
 }

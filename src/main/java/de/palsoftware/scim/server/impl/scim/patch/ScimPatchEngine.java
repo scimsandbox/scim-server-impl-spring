@@ -20,8 +20,6 @@ import de.palsoftware.scim.server.impl.model.ScimUserX509Certificate;
 import java.util.*;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * SCIM PATCH operation engine per RFC 7644 §3.5.2.
@@ -35,17 +33,6 @@ public class ScimPatchEngine {
 
     private static final String ENTERPRISE_PREFIX = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User";
     private static final String CORE_USER_PREFIX = "urn:ietf:params:scim:schemas:core:2.0:User:";
-    private static final String SCIM_TYPE_INVALID_PATH = "invalidPath";
-
-    // RFC 7644 §3.5.2 Figure 7 PATH ABNF (allowing leading '$' on subAttr for '$ref')
-    private static final Pattern SIMPLE_ATTR_PATH = Pattern.compile(
-            "^[A-Za-z][A-Za-z0-9_$-]*(?:\\.[A-Za-z$][A-Za-z0-9_$-]*)?$");
-    // Pattern: attrName[filterExpr].subAttr
-    private static final Pattern FILTERED_PATH = Pattern.compile(
-            "^([A-Za-z][A-Za-z0-9_$-]*)\\[(.+)](?:\\.([A-Za-z$][A-Za-z0-9_$-]*))?$");
-    // Empty filter brackets: attrName[][.subAttr]
-    private static final Pattern EMPTY_FILTER_PATH = Pattern.compile(
-            "^[A-Za-z][A-Za-z0-9_$-]*\\[\\s*](?:\\.[A-Za-z$][A-Za-z0-9_$-]*)?$");
 
     private static String stripPathPrefix(String path) {
         if (path == null) {
@@ -55,7 +42,8 @@ public class ScimPatchEngine {
         if (trimmed.regionMatches(true, 0, CORE_USER_PREFIX, 0, CORE_USER_PREFIX.length())) {
             String stripped = trimmed.substring(CORE_USER_PREFIX.length());
             if (stripped.isEmpty()) {
-                throw new ScimException(400, SCIM_TYPE_INVALID_PATH, "Empty attribute name after schema prefix: " + path);
+                throw new ScimException(400, ScimPathSyntax.SCIM_TYPE_INVALID_PATH,
+                        "Empty attribute name after schema prefix: " + path);
             }
             return stripped;
         }
@@ -64,30 +52,30 @@ public class ScimPatchEngine {
 
     private static String extractValidatedEnterpriseAttr(String path) {
         String entAttr = path.substring(ENTERPRISE_PREFIX.length() + 1);
-        if (!SIMPLE_ATTR_PATH.matcher(entAttr).matches()) {
-            throw new ScimException(400, SCIM_TYPE_INVALID_PATH, "Invalid enterprise attribute path: " + path);
+        if (!ScimPathSyntax.SIMPLE_ATTR_PATH.matcher(entAttr).matches()) {
+            throw new ScimException(400, ScimPathSyntax.SCIM_TYPE_INVALID_PATH,
+                    "Invalid enterprise attribute path: " + path);
         }
         return entAttr;
     }
 
-    private static void validatePathSyntax(String path) {
+    private static ScimPathSyntax.ParsedValuePath validateAndParsePath(String path) {
         if (ScimUserMapper.isCoreUserSchemaKey(path) || path.equalsIgnoreCase(ENTERPRISE_PREFIX)) {
-            return;
+            return null;
         }
         if (hasEnterprisePrefix(path)) {
             extractValidatedEnterpriseAttr(path);
-            return;
+            return null;
         }
-        if (SIMPLE_ATTR_PATH.matcher(path).matches()) {
-            return;
+        if (ScimPathSyntax.SIMPLE_ATTR_PATH.matcher(path).matches()) {
+            return null;
         }
-        if (EMPTY_FILTER_PATH.matcher(path).matches()) {
-            throw new ScimException(400, "invalidFilter", "Empty filter expression in PATCH path: " + path);
+        ScimPathSyntax.ParsedValuePath parsed = ScimPathSyntax.parseValuePath(path);
+        if (parsed != null) {
+            return parsed;
         }
-        if (FILTERED_PATH.matcher(path).matches()) {
-            return;
-        }
-        throw new ScimException(400, SCIM_TYPE_INVALID_PATH, "Invalid SCIM PATCH path syntax: " + path);
+        throw new ScimException(400, ScimPathSyntax.SCIM_TYPE_INVALID_PATH,
+                "Invalid SCIM PATCH path syntax: " + path);
     }
 
     // Multi-valued attribute keys
@@ -97,6 +85,9 @@ public class ScimPatchEngine {
     private static final String KEY_TYPE = "type";
     private static final String KEY_DISPLAY_NAME = "displayName";
     private static final String KEY_FORMATTED = "formatted";
+    private static final String KEY_LOCALITY = "locality";
+    private static final String KEY_REGION = "region";
+    private static final String KEY_COUNTRY = "country";
     private static final String VALUE_OTHER = "other";
 
     // Multi-valued collection names
@@ -114,6 +105,10 @@ public class ScimPatchEngine {
     private static final Set<String> IM_TYPES = Set.of("aim", "gtalk", "icq", "xmpp", "skype", "qq", "msn", "yahoo", VALUE_OTHER);
     private static final Set<String> PHOTO_TYPES = Set.of("photo", "thumbnail");
     private static final Set<String> ADDRESS_TYPES = Set.of("work", "home", VALUE_OTHER);
+    private static final Set<String> STANDARD_MULTI_VALUED_SUB_ATTRS = Set.of(
+            KEY_VALUE, KEY_TYPE, KEY_DISPLAY, KEY_PRIMARY);
+    private static final Set<String> ADDRESS_SUB_ATTRS = Set.of(
+            KEY_FORMATTED, "streetaddress", KEY_LOCALITY, KEY_REGION, "postalcode", KEY_COUNTRY, KEY_TYPE, KEY_PRIMARY);
 
     private static boolean isReadOnlyPath(String path) {
         String lower = path.toLowerCase(Locale.ROOT);
@@ -155,8 +150,9 @@ public class ScimPatchEngine {
         String path = stripPathPrefix((String) rawPath);
         Object value = op.get(KEY_VALUE);
 
+        ScimPathSyntax.ParsedValuePath valuePath = null;
         if (path != null && !path.isEmpty()) {
-            validatePathSyntax(path);
+            valuePath = validateAndParsePath(path);
             // Validate read-only attributes case-insensitively
             if (isReadOnlyPath(path)) {
                 throw new ScimException(400, "mutability",
@@ -165,9 +161,9 @@ public class ScimPatchEngine {
         }
 
         switch (opType) {
-            case "add" -> applyAdd(user, path, value);
-            case "replace" -> applyReplace(user, path, value);
-            case "remove" -> applyRemove(user, path);
+            case "add" -> applyAdd(user, path, valuePath, value);
+            case "replace" -> applyReplace(user, path, valuePath, value);
+            case "remove" -> applyRemove(user, path, valuePath);
             default -> throw new ScimException(400, "invalidSyntax", "Unknown PATCH operation: " + opType);
         }
     }
@@ -175,23 +171,18 @@ public class ScimPatchEngine {
     // ── ADD ─────────────────────────────────────────────────
 
     @SuppressWarnings("unchecked")
-    private static void applyAdd(ScimUser user, String path, Object value) {
+    private static void applyAdd(ScimUser user, String path, ScimPathSyntax.ParsedValuePath valuePath, Object value) {
         if (value == null) {
             throw new ScimException(400, "invalidValue", "PATCH 'add' operation must contain a 'value' member");
         }
         if (path == null || path.isEmpty()) {
-            if (value instanceof Map<?, ?> rawMap) {
-                applyValueMap(user, (Map<String, Object>) rawMap);
-            } else {
-                throw new ScimException(400, "invalidSyntax", "Add without path requires a map value");
-            }
+            applyPathlessValueMap(user, value, "Add without path requires a map value");
             return;
         }
 
         // Check for filtered path on multi-valued attributes
-        Matcher m = FILTERED_PATH.matcher(path);
-        if (m.matches()) {
-            applyFilteredAdd(user, m.group(1), m.group(2), m.group(3), value);
+        if (valuePath != null) {
+            applyFilteredAdd(user, valuePath.attr(), valuePath.filter(), valuePath.subAttr(), value);
             return;
         }
 
@@ -208,8 +199,7 @@ public class ScimPatchEngine {
             return;
         }
         if (hasEnterprisePrefix(path)) {
-            String entAttr = path.substring(ENTERPRISE_PREFIX.length() + 1);
-            setEnterpriseAttribute(user, entAttr, value);
+            setEnterpriseAttribute(user, extractValidatedEnterpriseAttr(path), value);
             return;
         }
 
@@ -238,20 +228,15 @@ public class ScimPatchEngine {
     // ── REPLACE ─────────────────────────────────────────────
 
     @SuppressWarnings("unchecked")
-    private static void applyReplace(ScimUser user, String path, Object value) {
+    private static void applyReplace(ScimUser user, String path, ScimPathSyntax.ParsedValuePath valuePath, Object value) {
         if (path == null || path.isEmpty()) {
-            if (value instanceof Map<?, ?> rawMap) {
-                applyValueMap(user, (Map<String, Object>) rawMap);
-            } else {
-                throw new ScimException(400, "invalidSyntax", "Replace without path requires a map value");
-            }
+            applyPathlessValueMap(user, value, "Replace without path requires a map value");
             return;
         }
 
         // Filtered path
-        Matcher m = FILTERED_PATH.matcher(path);
-        if (m.matches()) {
-            applyFilteredReplace(user, m.group(1), m.group(2), m.group(3), value);
+        if (valuePath != null) {
+            applyFilteredReplace(user, valuePath.attr(), valuePath.filter(), valuePath.subAttr(), value);
             return;
         }
 
@@ -268,8 +253,7 @@ public class ScimPatchEngine {
             return;
         }
         if (hasEnterprisePrefix(path)) {
-            String entAttr = path.substring(ENTERPRISE_PREFIX.length() + 1);
-            setEnterpriseAttribute(user, entAttr, value);
+            setEnterpriseAttribute(user, extractValidatedEnterpriseAttr(path), value);
             return;
         }
 
@@ -287,31 +271,43 @@ public class ScimPatchEngine {
         // Multi-valued: replace replaces the entire array
         String canonicalCollection = resolveMultiValuedCollectionName(path);
         if (canonicalCollection != null) {
-            if (value == null) {
-                clearAttribute(user, canonicalCollection);
-            } else if (value instanceof List<?> || value instanceof Map<?, ?>) {
-                replaceMultiValued(user, canonicalCollection, value);
-            } else {
-                throw new ScimException(400, "invalidValue",
-                        "Attribute '" + canonicalCollection + "' must be an array");
-            }
+            replaceMultiValuedOrClear(user, canonicalCollection, value);
             return;
         }
 
         setSingleAttribute(user, path, value);
     }
 
+    @SuppressWarnings("unchecked")
+    private static void applyPathlessValueMap(ScimUser user, Object value, String errorMessage) {
+        if (value instanceof Map<?, ?> rawMap) {
+            applyValueMap(user, (Map<String, Object>) rawMap);
+            return;
+        }
+        throw new ScimException(400, "invalidSyntax", errorMessage);
+    }
+
+    private static void replaceMultiValuedOrClear(ScimUser user, String canonicalCollection, Object value) {
+        if (value == null) {
+            clearAttribute(user, canonicalCollection);
+        } else if (value instanceof List<?> || value instanceof Map<?, ?>) {
+            replaceMultiValued(user, canonicalCollection, value);
+        } else {
+            throw new ScimException(400, "invalidValue",
+                    "Attribute '" + canonicalCollection + "' must be an array");
+        }
+    }
+
     // ── REMOVE ──────────────────────────────────────────────
 
-    private static void applyRemove(ScimUser user, String path) {
+    private static void applyRemove(ScimUser user, String path, ScimPathSyntax.ParsedValuePath valuePath) {
         if (path == null || path.isEmpty()) {
             throw new ScimException(400, "noTarget", "Remove operation requires a path");
         }
 
         // Filtered path
-        Matcher m = FILTERED_PATH.matcher(path);
-        if (m.matches()) {
-            applyFilteredRemove(user, m.group(1), m.group(2));
+        if (valuePath != null) {
+            applyFilteredRemove(user, valuePath.attr(), valuePath.filter(), valuePath.subAttr());
             return;
         }
 
@@ -321,8 +317,7 @@ public class ScimPatchEngine {
             return;
         }
         if (hasEnterprisePrefix(path)) {
-            String entAttr = path.substring(ENTERPRISE_PREFIX.length() + 1);
-            setEnterpriseAttribute(user, entAttr, null);
+            setEnterpriseAttribute(user, extractValidatedEnterpriseAttr(path), null);
             return;
         }
 
@@ -355,10 +350,12 @@ public class ScimPatchEngine {
         } catch (ScimException e) {
             throw e;
         } catch (RuntimeException e) {
-            throw new ScimException(400, "invalidFilter", "Invalid filter in PATCH path: " + e.getMessage(), e);
+            throw new ScimException(400, ScimPathSyntax.SCIM_TYPE_INVALID_FILTER,
+                    "Invalid filter in PATCH path: " + e.getMessage(), e);
         }
         if (!(ast instanceof FilterNode.ValuePathNode vp)) {
-            throw new ScimException(400, "invalidFilter", "Invalid valuePath filter in PATCH path: " + filter);
+            throw new ScimException(400, ScimPathSyntax.SCIM_TYPE_INVALID_FILTER,
+                    "Invalid valuePath filter in PATCH path: " + filter);
         }
         return vp.inner();
     }
@@ -484,22 +481,64 @@ public class ScimPatchEngine {
         return false;
     }
 
-    private static void applyFilteredRemove(ScimUser user, String attr, String filter) {
+    private static void applyFilteredRemove(ScimUser user, String attr, String filter, String subAttr) {
         String canonical = resolveMultiValuedCollectionName(attr);
         if (canonical == null) {
             throw new ScimException(400, "noTarget", "Filtered remove not supported for: " + attr);
         }
         FilterNode innerFilter = parsePatchValueFilter(canonical, filter);
+        if (subAttr != null) {
+            validateMultiValuedSubAttribute(canonical, subAttr);
+        }
         switch (canonical) {
-            case ATTR_EMAILS -> user.getEmails().removeIf(email -> matchesEmailFilter(email, innerFilter));
-            case ATTR_PHONE_NUMBERS -> user.getPhoneNumbers().removeIf(phone -> matchesPhoneFilter(phone, innerFilter));
-            case ATTR_ADDRESSES -> user.getAddresses().removeIf(addr -> matchesAddressFilter(addr, innerFilter));
-            case ATTR_ROLES -> user.getRoles().removeIf(role -> matchesRoleFilter(role, innerFilter));
-            case ATTR_ENTITLEMENTS -> user.getEntitlements().removeIf(ent -> matchesEntitlementFilter(ent, innerFilter));
-            case ATTR_IMS -> user.getIms().removeIf(im -> matchesImFilter(im, innerFilter));
-            case ATTR_PHOTOS -> user.getPhotos().removeIf(photo -> matchesPhotoFilter(photo, innerFilter));
-            case ATTR_X509 -> user.getX509Certificates().removeIf(cert -> matchesCertFilter(cert, innerFilter));
+            case ATTR_EMAILS -> removeOrClearMatching(user.getEmails(),
+                    email -> matchesEmailFilter(email, innerFilter), subAttr,
+                    email -> setEmailSubAttribute(email, subAttr, null));
+            case ATTR_PHONE_NUMBERS -> removeOrClearMatching(user.getPhoneNumbers(),
+                    phone -> matchesPhoneFilter(phone, innerFilter), subAttr,
+                    phone -> setPhoneSubAttribute(phone, subAttr, null));
+            case ATTR_ADDRESSES -> removeOrClearMatching(user.getAddresses(),
+                    addr -> matchesAddressFilter(addr, innerFilter), subAttr,
+                    addr -> setAddressSubAttribute(addr, subAttr, null));
+            case ATTR_ROLES -> removeOrClearMatching(user.getRoles(),
+                    role -> matchesRoleFilter(role, innerFilter), subAttr,
+                    role -> setRoleSubAttribute(role, subAttr, null));
+            case ATTR_ENTITLEMENTS -> removeOrClearMatching(user.getEntitlements(),
+                    ent -> matchesEntitlementFilter(ent, innerFilter), subAttr,
+                    ent -> setEntitlementSubAttribute(ent, subAttr, null));
+            case ATTR_IMS -> removeOrClearMatching(user.getIms(),
+                    im -> matchesImFilter(im, innerFilter), subAttr,
+                    im -> setImSubAttribute(im, subAttr, null));
+            case ATTR_PHOTOS -> removeOrClearMatching(user.getPhotos(),
+                    photo -> matchesPhotoFilter(photo, innerFilter), subAttr,
+                    photo -> setPhotoSubAttribute(photo, subAttr, null));
+            case ATTR_X509 -> removeOrClearMatching(user.getX509Certificates(),
+                    cert -> matchesCertFilter(cert, innerFilter), subAttr,
+                    cert -> setCertSubAttribute(cert, subAttr, null));
             default -> throw new ScimException(400, "noTarget", "Filtered remove not supported for: " + attr);
+        }
+    }
+
+    private static void validateMultiValuedSubAttribute(String canonical, String subAttr) {
+        String lower = subAttr.toLowerCase(Locale.ROOT);
+        Set<String> allowed = ATTR_ADDRESSES.equals(canonical) ? ADDRESS_SUB_ATTRS : STANDARD_MULTI_VALUED_SUB_ATTRS;
+        if (!allowed.contains(lower)) {
+            throw new ScimException(400, "noTarget", "Unknown " + canonical + " sub-attribute: " + subAttr);
+        }
+    }
+
+    private static <T> void removeOrClearMatching(List<T> collection,
+                                                  Predicate<T> matcher,
+                                                  String subAttr,
+                                                  Consumer<T> clearer) {
+        if (subAttr == null) {
+            collection.removeIf(matcher);
+            return;
+        }
+        for (T item : collection) {
+            if (matcher.test(item)) {
+                clearer.accept(item);
+            }
         }
     }
 
@@ -797,7 +836,8 @@ public class ScimPatchEngine {
         }
         String key = stripPathPrefix(rawKey);
         if (key == null || key.isEmpty()) {
-            throw new ScimException(400, SCIM_TYPE_INVALID_PATH, "PATCH value map attribute key must not be empty");
+            throw new ScimException(400, ScimPathSyntax.SCIM_TYPE_INVALID_PATH,
+                    "PATCH value map attribute key must not be empty");
         }
         String keyLower = key.toLowerCase(Locale.ROOT);
         if (ScimUserMapper.isAsciiPasswordKey(key) || isIgnoredMetadataKey(keyLower)) {
@@ -814,8 +854,9 @@ public class ScimPatchEngine {
             dottedEnterpriseAttrs.put(extractValidatedEnterpriseAttr(key), val);
             return;
         }
-        if (!SIMPLE_ATTR_PATH.matcher(key).matches()) {
-            throw new ScimException(400, SCIM_TYPE_INVALID_PATH, "Invalid SCIM attribute path in value map: " + key);
+        if (!ScimPathSyntax.SIMPLE_ATTR_PATH.matcher(key).matches()) {
+            throw new ScimException(400, ScimPathSyntax.SCIM_TYPE_INVALID_PATH,
+                    "Invalid SCIM attribute path in value map: " + key);
         }
         if (key.contains(".")) {
             applyDottedValueMapKey(user, key, val);
@@ -954,24 +995,24 @@ public class ScimPatchEngine {
             }
             if (rawMap.containsKey(KEY_FORMATTED)) setAddressSubAttribute(address, KEY_FORMATTED, rawMap.get(KEY_FORMATTED));
             if (rawMap.containsKey("streetAddress")) setAddressSubAttribute(address, "streetAddress", rawMap.get("streetAddress"));
-            if (rawMap.containsKey("locality")) setAddressSubAttribute(address, "locality", rawMap.get("locality"));
-            if (rawMap.containsKey("region")) setAddressSubAttribute(address, "region", rawMap.get("region"));
+            if (rawMap.containsKey(KEY_LOCALITY)) setAddressSubAttribute(address, KEY_LOCALITY, rawMap.get(KEY_LOCALITY));
+            if (rawMap.containsKey(KEY_REGION)) setAddressSubAttribute(address, KEY_REGION, rawMap.get(KEY_REGION));
             if (rawMap.containsKey("postalCode")) setAddressSubAttribute(address, "postalCode", rawMap.get("postalCode"));
-            if (rawMap.containsKey("country")) setAddressSubAttribute(address, "country", rawMap.get("country"));
+            if (rawMap.containsKey(KEY_COUNTRY)) setAddressSubAttribute(address, KEY_COUNTRY, rawMap.get(KEY_COUNTRY));
             if (rawMap.containsKey(KEY_TYPE)) setAddressSubAttribute(address, KEY_TYPE, rawMap.get(KEY_TYPE));
             if (rawMap.containsKey(KEY_PRIMARY)) setAddressSubAttribute(address, KEY_PRIMARY, rawMap.get(KEY_PRIMARY));
             return;
         }
         switch (subAttr.toLowerCase(Locale.ROOT)) {
-            case "formatted" -> address.setFormatted(ScimCanonicalizer.requireNullableString(value, "addresses.formatted"));
+            case KEY_FORMATTED -> address.setFormatted(ScimCanonicalizer.requireNullableString(value, "addresses.formatted"));
             case "streetaddress" -> address.setStreetAddress(ScimCanonicalizer.requireNullableString(value, "addresses.streetAddress"));
-            case "locality" -> address.setLocality(ScimCanonicalizer.requireNullableString(value, "addresses.locality"));
-            case "region" -> address.setRegion(ScimCanonicalizer.requireNullableString(value, "addresses.region"));
+            case KEY_LOCALITY -> address.setLocality(ScimCanonicalizer.requireNullableString(value, "addresses.locality"));
+            case KEY_REGION -> address.setRegion(ScimCanonicalizer.requireNullableString(value, "addresses.region"));
             case "postalcode" -> address.setPostalCode(ScimCanonicalizer.requireNullableString(value, "addresses.postalCode"));
-            case "country" -> address.setCountry(ScimUserMapper.normalizeCountry(
+            case KEY_COUNTRY -> address.setCountry(ScimUserMapper.normalizeCountry(
                     ScimCanonicalizer.requireNullableString(value, "addresses.country")));
-            case "type" -> address.setType(ScimCanonicalizer.canonicalizeType(value, ADDRESS_TYPES, null, "addresses.type"));
-            case "primary" -> address.setPrimaryFlag(ScimCanonicalizer.requireBoolean(value, "addresses.primary", false));
+            case KEY_TYPE -> address.setType(ScimCanonicalizer.canonicalizeType(value, ADDRESS_TYPES, null, "addresses.type"));
+            case KEY_PRIMARY -> address.setPrimaryFlag(ScimCanonicalizer.requireBoolean(value, "addresses.primary", false));
             default -> throw new ScimException(400, "noTarget", "Unknown address sub-attribute: " + subAttr);
         }
     }
